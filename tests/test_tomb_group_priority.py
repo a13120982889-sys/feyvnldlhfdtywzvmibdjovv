@@ -4,7 +4,12 @@ from unittest.mock import patch
 
 import numpy as np
 
-from vision_module.nearby_mob_detector import NearbyMobDetector, _GROUP_PREVIEW_WAIT, _WORLD_GROUP_PREVIEW_WAIT
+from vision_module.nearby_mob_detector import (
+    NearbyMobDetector,
+    _GROUP_PREVIEW_WAIT,
+    _WORLD_GROUP_PREVIEW_RETRY_WAIT,
+    _WORLD_GROUP_PREVIEW_WAIT,
+)
 from vision_module.tomb_health_bar import monster_health_bar_centers
 
 
@@ -155,7 +160,7 @@ class TombGroupPriorityTests(TestCase):
         self.assertEqual(len(executor.futures), 1)
 
     def test_world_returns_new_barless_candidate_when_worker_finishes_in_the_same_frame(self):
-        executor = PreviewExecutor(ready=False, barless=(self.other,), ready_after=.004)
+        executor = PreviewExecutor(ready=False, barless=(self.other,), ready_after=.020)
         self.detector._preview_executor = executor
         proof = dict(world_confirmed=(self.other,), world_dying=())
 
@@ -164,7 +169,7 @@ class TombGroupPriorityTests(TestCase):
         self.assertEqual(executor.futures[0].waits, [_WORLD_GROUP_PREVIEW_WAIT])
         self.assertIsNone(self.detector._preview_pending)
 
-    def test_world_waits_once_for_existing_job_only_when_proof_is_current(self):
+    def test_world_retries_with_short_wait_only_when_proof_is_current(self):
         executor = PreviewExecutor(ready=False, barless=(self.other,))
         self.detector._preview_executor = executor
         frame = scene(extra_bar=False)
@@ -176,9 +181,26 @@ class TombGroupPriorityTests(TestCase):
         self.assertEqual(self.preview(frame, at=10.03, world_confirmed=(self.other,), world_dying=None), ())
         self.assertEqual(self.preview(frame, at=10.04, world_confirmed=(self.other,), world_dying=(self.other,)), ())
         self.assertEqual(future.waits, [_WORLD_GROUP_PREVIEW_WAIT])
+        future.ready_after = .020
+        self.assertEqual(self.preview(frame, at=10.05, **proof), ())
+        self.assertEqual(self.detector.group_preview_status, "world_timeout")
         future.ready_after = .004
-        self.assertEqual(self.preview(frame, at=10.05, **proof), (self.other,))
-        self.assertEqual(future.waits, [_WORLD_GROUP_PREVIEW_WAIT, _WORLD_GROUP_PREVIEW_WAIT])
+        self.assertEqual(self.preview(frame, at=10.08, **proof), (self.other,))
+        self.assertEqual(future.waits, [
+            _WORLD_GROUP_PREVIEW_WAIT, _WORLD_GROUP_PREVIEW_RETRY_WAIT, _WORLD_GROUP_PREVIEW_RETRY_WAIT,
+        ])
+        self.assertEqual(len(executor.futures), 1)
+
+    def test_world_uses_short_retry_for_job_previously_waited_on_from_confirmed_frame(self):
+        executor = PreviewExecutor((self.other,), ready=False)
+        self.detector._preview_executor = executor
+        frame = scene()
+        self.assertEqual(self.preview(frame), ())
+        future = executor.futures[0]
+        self.assertEqual(future.waits, [_GROUP_PREVIEW_WAIT])
+
+        self.assertEqual(self.preview(frame, at=10.08, world_confirmed=(self.other,), world_dying=()), ())
+        self.assertEqual(future.waits, [_GROUP_PREVIEW_WAIT, _WORLD_GROUP_PREVIEW_RETRY_WAIT])
         self.assertEqual(len(executor.futures), 1)
 
     def test_world_does_not_wait_for_job_invalidated_by_reset(self):

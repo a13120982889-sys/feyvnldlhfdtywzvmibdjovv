@@ -143,7 +143,9 @@ class StandaloneRoleOcclusionTests(TestCase):
         self.tracker.update(self.frame, 10.09, map_id="1")
         self.assertEqual(self.tracker._stationary_world_anchor, first_anchor)
         self.assertEqual(first_anchor[2], 10.)
-        self.tracker.update(self.frame, 10.18, map_id="1")
+        self.tracker.update(self.frame, 10.24, map_id="1")
+        self.assertIs(self.tracker._stationary_world_anchor, first_anchor)
+        self.tracker.update(self.frame, 10.251, map_id="1")
         self.assertIsNone(self.tracker._stationary_world_anchor)
 
     def test_confirmed_non_subway_map_exposes_only_matching_current_minimap_sample(self):
@@ -316,6 +318,45 @@ class StandaloneRoleOcclusionTests(TestCase):
         expired = self._jitter_observation(10.551, [(10.551, .2, 0.)])
         self.assertIsNone(expired.predicted_feet)
         self.assertIsNone(expired.lost_stationary_owner)
+
+    def test_combat_keeps_confirmed_pose_through_an_unsettled_minimap_nudge(self):
+        for sign in (1., -1.):
+            with self.subTest(side=sign):
+                self._configure_combat_jitter()
+                anchor = self.tracker._stationary_world_anchor
+                offsets = [(10.03, 0., 0.), (10.09, 0., 0.), (10.15, 0., 0.),
+                           (10.18, sign * 1.13, -.02)]
+                self._jitter_observation(10.18, offsets, camera_x=28. + sign * 10.,
+                                         screen=(FEET[0] + sign * 1.3, FEET[1]))
+                self.assertIs(self.tracker._stationary_world_anchor, anchor)
+                offsets.append((10.235, sign * 1.13, -.02))
+                hold = self._jitter_observation(10.235, offsets, camera_x=28. + sign * 10.,
+                                                screen=(FEET[0] + sign * 9.2, FEET[1]))
+                self.assertEqual(hold.estimate_diagnostic.reason, "stationary_anchor_hold")
+                self.assertEqual(hold.estimate_diagnostic.stationarity_trace["jitter_mode"], "awaiting_settle")
+                self.assertEqual((hold.prediction_source, hold.last_bbox, hold.predicted_feet), ("held", BODY, FEET))
+                self.assertIsNone(hold.world_prediction_age_s)
+                self.assertIsNone(hold.lost_stationary_owner)
+                self.assertIsNone(hold.minimap_world_sample)
+                self.assertIs(self.tracker._stationary_world_anchor, anchor)
+
+    def test_single_small_quantization_excursion_holds_but_consecutive_deviation_expires(self):
+        self._configure_combat_jitter()
+        anchor = self.tracker._stationary_world_anchor
+        offsets = [(10.03, 0., 0.), (10.09, 0., 0.), (10.15, 0., 0.), (10.225, 0., 1.)]
+        hold = self._jitter_observation(10.225, offsets, screen=(FEET[0] + 4., FEET[1] + 7.))
+        self.assertEqual(hold.estimate_diagnostic.reason, "stationary_anchor_hold")
+        self.assertEqual(hold.predicted_feet, FEET)
+        self.assertIsNone(hold.world_prediction_age_s)
+        self.assertIsNone(hold.lost_stationary_owner)
+        self.assertIs(self.tracker._stationary_world_anchor, anchor)
+
+        offsets.append((10.25, 0., 1.))
+        lost = self._jitter_observation(10.25, offsets, screen=(FEET[0] + 4., FEET[1] + 7.))
+        self.assertEqual(lost.estimate_diagnostic.reason, "minimap_motion_unverified")
+        self.assertIsNone(lost.predicted_feet)
+        self.assertIsNone(lost.lost_stationary_owner)
+        self.assertIsNone(self.tracker._stationary_world_anchor)
 
     def test_transient_stationarity_hold_yields_to_freshly_verified_world_projection(self):
         self._configure_combat_jitter()

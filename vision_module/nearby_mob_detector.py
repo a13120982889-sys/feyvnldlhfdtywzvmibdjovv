@@ -26,7 +26,8 @@ TOMB_I = "010004134"
 TOMB_III = "010004136"
 _PREVIEW_INTERVAL = .30
 _GROUP_PREVIEW_WAIT = .075
-_WORLD_GROUP_PREVIEW_WAIT = .008
+_WORLD_GROUP_PREVIEW_WAIT = .025
+_WORLD_GROUP_PREVIEW_RETRY_WAIT = .008
 _GROUP_PREVIEW_RETRY = .14
 _WORLD_GROUP_CONFIDENCE = .75
 _WORLD_GROUP_ANCHOR_IOU = .65
@@ -257,6 +258,7 @@ class NearbyMobDetector:
         self._tomb_group_detector = None
         self._preview_executor = None
         self._preview_pending = None
+        self._preview_pending_waited = False
         self._preview_sample = None
         self._preview_next_at = self._group_preview_next_at = 0.0
         self._preview_epoch = object()
@@ -848,6 +850,7 @@ class NearbyMobDetector:
                 detect = partial(detect, **world_options)
             self._preview_pending_epoch = self._preview_epoch
             self._preview_pending = self._preview_executor.submit(detect, scope, now, frame)
+            self._preview_pending_waited = False
             self._preview_next_at = now + _PREVIEW_INTERVAL
             if not current:
                 self.group_preview_status = "inference_queued"
@@ -857,9 +860,12 @@ class NearbyMobDetector:
                     wait = _GROUP_PREVIEW_WAIT
 
         if world_options and not world_options["world_dying"] and self._preview_pending_epoch is self._preview_epoch:
-            wait = _WORLD_GROUP_PREVIEW_WAIT
+            # Keep the longer synchronous wait to once per job. Later frames
+            # can still collect a result as it finishes without repeating that stall.
+            wait = _WORLD_GROUP_PREVIEW_RETRY_WAIT if self._preview_pending_waited else _WORLD_GROUP_PREVIEW_WAIT
         if not wait:
             return current
+        self._preview_pending_waited = True
         self._poll_skeleton_preview(scope, timeout=wait)
         if self._preview_pending is not None:
             if not current:
