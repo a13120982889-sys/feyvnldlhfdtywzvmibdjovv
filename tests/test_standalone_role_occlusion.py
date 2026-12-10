@@ -1,0 +1,403 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+import cv2
+import numpy as np
+
+from vision_module.player_localization_standalone.src.vision.player_camera_prior import PlayerCameraPrior
+from vision_module.player_localization_standalone.src.vision.player_localizer import PlayerLocalizer
+from vision_module.standalone_role import StandaloneRoleTracker
+
+
+BODY = (150, 75, 44, 64)
+FEET = (172, 139)
+
+
+class StandaloneRoleOcclusionTests(TestCase):
+    def setUp(self):
+        self.calibrated_facing = True
+        self.assets = SimpleNamespace(active=lambda: (Path("profile"), "owner", self.calibrated_facing))
+        self.tracker = StandaloneRoleTracker(self.assets)
+        self.tracker.clock_offset = 0.
+        self.addCleanup(self.tracker.close)
+
+        self.faces = (.91, .68)
+        self.winning_face = "right"
+        self.detector = SimpleNamespace(player_parts=[], last_feature_bbox=None,
+                                        reset_player_tracking=Mock(),
+                                        player_localization_is_fresh=lambda: True,
+                                        _detect_facing_direction=Mock(side_effect=self._facing))
+        self.packet = dict(name_loaded=True, observed=True, player_bbox=BODY, feet=FEET)
+        self.world = None
+        self.world_context = {}
+        self.world_prior = {}
+        self.locator = SimpleNamespace(detector=self.detector, settings={}, process=self._process)
+        source = patch("vision_module.standalone_role.PlayerLocator", return_value=self.locator)
+        source.start()
+        self.addCleanup(source.stop)
+
+        self.frame = np.zeros((240, 360, 3), dtype=np.uint8)
+        random = np.random.default_rng(14)
+        x, y, width, height = BODY
+        self.frame[y:y + height, x:x + width] = random.integers(
+            30, 200, (height, width, 3), dtype=np.uint8,
+        )
+        self.flash = self.frame.copy()
+        self.flash[y:y + height, x:x + width] = 255
+
+    def _facing(self, _gray, _feet):
+        self.detector.last_facing_scores = self.faces
+        self.detector.last_feature_bbox = (0, 0, 1, 1)
+        return self.winning_face, max(self.faces), False
+
+    def _process(self, frame, at, **_):
+        packet = dict(self.packet)
+        if self.world is not None:
+            packet["world_context"] = dict(fresh=True, world=(200., 300.), map_id=1,
+                                           frame_at=at, observed_at=at - self.world)
+            packet["prior"] = dict(screen=(180., 142.), frame_at=at, estimated=True, anchored=True,
+                                   anchor_age=.10)
+            packet["world_context"].update(self.world_context)
+            packet["prior"].update(self.world_prior)
+        return frame, packet
+
+    def test_stationary_combat_extends_only_world_with_original_visual_age(self):
+        self.tracker.update(self.frame, 10., map_id="1")
+        self.packet["observed"] = False
+        self.world = 0.
+        self.world_context["horizontal_moving"] = False
+        self.world_prior.update(stationary=(True, True), yellow_moving=(False, False))
+        for elapsed in (.24, .40, .549):
+            result = self.tracker.update(
+                self.flash, 10. + elapsed, map_id="1", stationary_symmetric_combat=True)
+            self.assertEqual(result.prediction_source, "world")
+            self.assertTrue(result.extended_world_estimate)
+            self.assertEqual(result.estimate_diagnostic.reason, "world_prediction")
+            self.assertEqual(result.estimate_diagnostic.limit_s, .55)
+            self.assertAlmostEqual(result.estimate_diagnostic.lock_age_s, elapsed)
+            self.assertAlmostEqual(result.world_prediction_age_s, elapsed)
+            self.assertEqual(result.last_bbox, BODY)
+            self.assertIsNone(result.bbox)
+            self.assertEqual((result.facing, result.face_score, result.face_margin), ("", 0., 0.))
+        expired = self.tracker.update(self.flash, 10.551, map_id="1", stationary_symmetric_combat=True)
+        self.assertIsNone(expired.last_bbox)
+        self.assertIsNone(expired.world_prediction_age_s)
+        self.assertEqual(expired.estimate_diagnostic.reason, "world_window_expired")
+        self.assertAlmostEqual(expired.estimate_diagnostic.lock_age_s, .551)
+
+    def test_extended_estimate_stops_when_current_stationary_proof_or_permission_is_lost(self):
+        cases = (
+            (False, 0, 0., {}, {}, "short_window_expired", "stationary_lease_unavailable"),
+            (True, 1, 0., {}, {}, "short_window_expired", "movement_input"),
+            (True, 0, .02, {}, {}, "world_observation_not_current", "world_observation_not_current"),
+            (True, 0, 0., {"horizontal_moving": True}, {}, "horizontal_motion_unverified",
+             "horizontal_motion_unverified"),
+            (True, 0, 0., {}, {"stationary": (True, False)}, "stationarity_unverified", "stationarity_unverified"),
+            (True, 0, 0., {}, {"yellow_moving": (False, True)}, "minimap_motion_unverified",
+             "minimap_motion_unverified"),
+            (True, 0, 0., {}, {"anchor_age": .56}, "world_anchor_expired", ""),
+            (True, 0, None, {}, {}, "minimap_world_unavailable", "world_observation_not_current"),
+        )
+        for case, (enabled, direction, freshness, context, prior, reason, stationary) in enumerate(cases):
+            with self.subTest(enabled=enabled, direction=direction, freshness=freshness, context=context, prior=prior):
+                self.tracker.calibration_scope = None
+                self.packet["observed"] = True
+                now = 10. + case
+                self.tracker.update(self.frame, now, map_id="1")
+                self.packet["observed"] = False
+                self.world = freshness
+                self.world_context = {"horizontal_moving": False, **context}
+                self.world_prior = {"stationary": (True, True), "yellow_moving": (False, False), **prior}
+                result = self.tracker.update(self.flash, now + .3, map_id="1", direction=direction,
+                                             stationary_symmetric_combat=enabled)
+                self.assertIsNone(result.last_bbox)
+                self.assertIsNone(result.predicted_feet)
+                self.assertEqual(result.estimate_diagnostic.reason, reason)
+                self.assertEqual(result.estimate_diagnostic.stationary_blocker, stationary)
+                self.assertEqual(result.estimate_diagnostic.limit_s, .55 if enabled and direction == 0 else .20)
+                self.assertAlmostEqual(result.estimate_diagnostic.lock_age_s, .30)
+
+    def test_lost_stationary_owner_requires_continuous_current_world_proof(self):
+        for interruption in ("none", "missing world", "movement", "drift", "capture gap"):
+            with self.subTest(interruption=interruption):
+                self.tracker.calibration_scope = None
+                self.packet["observed"] = True
+                self.world = 0.
+                self.world_context = {"horizontal_moving": False}
+                self.world_prior = {"stationary": (True, True), "yellow_moving": (False, False)}
+                self.tracker.update(self.frame, 10., map_id="1")
+                self.packet["observed"] = False
+                self.tracker.update(self.flash, 10.17, map_id="1", stationary_symmetric_combat=True)
+                if interruption != "capture gap":
+                    self.world = None if interruption == "missing world" else 0.
+                    if interruption == "drift":
+                        self.world_context["world"] = (215., 300.)
+                    self.tracker.update(self.flash, 10.34, map_id="1", stationary_symmetric_combat=True,
+                                        direction=1 if interruption == "movement" else 0)
+                self.world = 0.
+                self.world_context.pop("world", None)
+                self.tracker.update(self.flash, 10.51, map_id="1", stationary_symmetric_combat=True)
+                lost = self.tracker.update(self.flash, 10.66, map_id="1", stationary_symmetric_combat=True)
+                self.assertIsNone(lost.bbox)
+                self.assertIsNone(lost.last_bbox)
+                self.assertEqual(lost.estimate_diagnostic.reason, "world_window_expired")
+                if interruption == "none":
+                    owner_box, owner_age = lost.lost_stationary_owner
+                    self.assertEqual(owner_box, (158, 78, 44, 64))
+                    self.assertAlmostEqual(owner_age, .66)
+                else:
+                    self.assertIsNone(lost.lost_stationary_owner)
+                self.tracker.update(self.flash, 10.84, map_id="1", stationary_symmetric_combat=True)
+                expired = self.tracker.update(self.flash, 11.01, map_id="1", stationary_symmetric_combat=True)
+                self.assertIsNone(expired.lost_stationary_owner)
+
+    def _configure_combat_jitter(self, *, camera_x=28.):
+        self.tracker.calibration_scope = None
+        self.packet["observed"] = True
+        self.world = 0.
+        self.world_context = {"horizontal_moving": False, "steps": (16., 11.4)}
+        self.world_prior = {"stationary": (False, True), "yellow_moving": (True, False),
+                           "camera_world": (camera_x, 161.)}
+        self.tracker.update(self.frame, 10., map_id="1")
+        self.packet["observed"] = False
+
+    def _jitter_observation(self, now, offsets, *, camera_x=28., screen=None, direction=0, combat=True):
+        points = tuple((stamp, (200. + dx * 16., 300. + dy * 11.4)) for stamp, dx, dy in offsets)
+        self.world_context["world"] = points[-1][1]
+        wx, wy = points[-1][1]
+        self.world_prior.update(recent_raw_world=points, camera_world=(camera_x, 161.),
+                                screen=screen or (wx - camera_x, wy - 161.))
+        return self.tracker.update(self.flash, now, map_id="1", stationary_symmetric_combat=combat,
+                                   direction=direction)
+
+    def test_combat_jitter_tolerance_keeps_position_anchored_through_both_windows(self):
+        camera_x = 51.
+        self._configure_combat_jitter(camera_x=camera_x)
+        history = [(9.80, .9, 0), (9.86, 0, .6), (9.92, -.9, 0), (10., 0, 0)]
+        for index in range(1, 12):
+            stamp = 10. + index * .06
+            dx, dy = ((1.35, .9), (0., 0.), (-1.35, -.9), (0., 0.))[(index - 1) % 4]
+            history.append((stamp, dx, dy))
+            recent = [item for item in history if stamp - item[0] <= .25]
+            result = self._jitter_observation(stamp, recent, camera_x=camera_x)
+            self.assertTrue(result.estimate_diagnostic.stationary_jitter)
+            self.assertAlmostEqual(result.estimate_diagnostic.minimap_delta_px[0], dx)
+            if stamp <= 10.55:
+                self.assertEqual(result.predicted_feet, FEET)
+            else:
+                self.assertIsNone(result.last_bbox)
+                self.assertEqual(result.lost_stationary_owner[0], BODY)
+                self.assertAlmostEqual(result.lost_stationary_owner[1], stamp - 10.)
+
+    def test_combat_jitter_rejects_drift_stale_samples_and_invalid_projection(self):
+        cases = (
+            ("monotonic", (0., .4, .8, 1.2), {}, "minimap_motion_unverified"),
+            ("persistent offset", (0., .4, 1.2, 1.2), {}, "minimap_motion_unverified"),
+            ("outside envelope", (0., 1.6, 0., -.9), {}, "minimap_motion_unverified"),
+            ("actual camera movement", (0., 1., 0., .9), {"camera_x": 5.}, "minimap_motion_unverified"),
+            ("hard frame boundary", (0., 1., 0., .9), {"screen": (-1., 139.)}, "world_screen_out_of_frame"),
+            ("movement key", (0., 1., 0., .9), {"direction": 1}, "short_window_expired"),
+            ("non-combat", (0., 1., 0., .9), {"combat": False}, "short_window_expired"),
+            ("sample gap", (0., 1., 0., .9), {}, "minimap_motion_unverified"),
+        )
+        for kind, offsets, options, reason in cases:
+            with self.subTest(kind=kind):
+                self._configure_combat_jitter()
+                self.world_prior.update(yellow_moving=(False, False), stationary=(True, True))
+                self._jitter_observation(10.12, [(10.12, 0., 0.)])
+                self.world_prior.update(yellow_moving=(True, False), stationary=(False, True))
+                times = (10.06, 10.21, 10.27, 10.30) if kind == "sample gap" else (10.08, 10.14, 10.22, 10.30)
+                lost = self._jitter_observation(10.30, [(t, dx, 0.) for t, dx in zip(times, offsets)], **options)
+                self.assertEqual(lost.estimate_diagnostic.reason, reason)
+                self.assertFalse(lost.estimate_diagnostic.stationary_jitter)
+                self.assertIsNone(lost.last_bbox)
+                self.assertIsNone(lost.lost_stationary_owner)
+
+    def test_stationarity_trace_separates_raw_and_applied_projection(self):
+        now = 10.062
+        short_history = [(now, 0., 0.)]
+        complete_history = [(now - .2, 0., 0.), (now - .1, 0., 0.), (now, 0., 0.)]
+        raw_feet = (181.1, FEET[1])
+        cases = (
+            (short_history, 28., "history_too_short", None, None, raw_feet, 0),
+            (complete_history, 28., None, FEET, 0., FEET, 0),
+            (complete_history, 11., "jitter_projection_drift", (189., FEET[1]), 17., raw_feet, 0),
+            (complete_history, 28., "not_attempted", None, None, raw_feet, 1),
+        )
+        for history, camera_x, rejected, candidate, corrected_delta, applied, direction in cases:
+            with self.subTest(rejected=rejected, direction=direction):
+                self._configure_combat_jitter()
+                self.world_prior.update(stationary=(True, False), stationary_age_s=(.4, .06),
+                                        yellow_moving=(False, False))
+                result = self._jitter_observation(
+                    now, history, camera_x=camera_x, screen=raw_feet, direction=direction)
+                diagnostic = result.estimate_diagnostic
+                trace = diagnostic.stationarity_trace
+                self.assertAlmostEqual(diagnostic.projection_delta_px, 9.1)
+                self.assertEqual(trace["raw_projected_feet"], raw_feet)
+                self.assertEqual(trace["jitter_projected_feet"], candidate)
+                self.assertEqual(trace["jitter_projection_delta_px"], corrected_delta)
+                self.assertEqual(trace["jitter_reject_reason"], rejected)
+                self.assertEqual(trace["applied_projected_feet"], applied)
+                self.assertEqual(result.predicted_feet, applied)
+                self.assertEqual(trace["confirmed_feet"], FEET)
+                self.assertEqual(trace["confirmed_bbox"], BODY)
+                self.assertEqual(trace["stationary_axes"], (True, False))
+                self.assertEqual(trace["stationary_age_s"], (.4, .06))
+                self.assertEqual(trace["yellow_moving_axes"], (False, False))
+                self.assertIs(trace["horizontal_moving"], False)
+                self.assertIs(trace["stationary_combat_lease"], True)
+                self.assertEqual(trace["direction"], direction)
+                self.assertEqual(trace["history_count"], len(history))
+                self.assertAlmostEqual(trace["history_span_s"], .2 if len(history) == 3 else 0.)
+                if len(history) == 3:
+                    self.assertAlmostEqual(trace["history_max_gap_s"], .1)
+                else:
+                    self.assertIsNone(trace["history_max_gap_s"])
+                self.assertTrue(trace["confirmed_world_anchor_present"])
+                self.assertTrue(trace["anchor_camera_present"])
+                self.assertTrue(trace["current_camera_present"])
+                self.assertEqual(diagnostic.stationary_blocker, "movement_input" if direction else
+                                 "stationarity_unverified" if rejected else "")
+                self.assertEqual(diagnostic.stationary_jitter, not rejected)
+
+    def test_camera_prior_publishes_each_axis_age_without_changing_stationarity(self):
+        camera = PlayerCameraPrior()
+
+        def update(stamp, world):
+            return camera.update(dict(map_id=1, world=world, steps=(16., 16.), fresh=True,
+                                      observed_at=stamp, frame_at=stamp), stamp, (240, 360, 3))
+
+        update(1., (200., 300.))
+        y_reset = update(1.125, (200., 333.))
+        self.assertEqual(y_reset["stationary_age_s"], (.125, 0.))
+        self.assertEqual(y_reset["stationary"], (False, False))
+        still = update(1.375, (200., 333.))
+        self.assertEqual(still["stationary_age_s"], (.375, .25))
+        self.assertEqual(still["stationary"], (True, True))
+
+    def test_same_estimate_duration_can_end_for_different_reasons(self):
+        cases = (
+            (True, 0., "world_prediction"),
+            (True, None, "minimap_world_unavailable"),
+            (False, 0., "short_window_expired"),
+        )
+        for allowed, world, reason in cases:
+            with self.subTest(allowed=allowed, world=world):
+                self.tracker.calibration_scope = None
+                self.packet["observed"] = True
+                self.tracker.update(self.frame, 10., map_id="1")
+                self.packet["observed"] = False
+                self.world = 0.
+                self.world_context = {"horizontal_moving": False}
+                self.world_prior = {"stationary": (True, True), "yellow_moving": (False, False)}
+                before = self.tracker.update(self.flash, 10.06, map_id="1", stationary_symmetric_combat=True)
+                self.assertEqual(before.prediction_source, "world")
+                self.world = world
+                after = self.tracker.update(self.flash, 10.303, map_id="1", stationary_symmetric_combat=allowed)
+                self.assertEqual(after.estimate_diagnostic.reason, reason)
+                self.assertAlmostEqual(after.estimate_diagnostic.lock_age_s, .303)
+                self.assertEqual(after.last_bbox is not None, reason == "world_prediction")
+
+    def test_verified_current_world_has_priority_over_white_flash(self):
+        measured = self.tracker.update(self.frame, 10., map_id="1")
+        self.assertEqual(measured.facing, "right")
+        self.assertAlmostEqual(measured.face_score, .91)
+        self.assertAlmostEqual(measured.face_margin, .23)
+        self.assertIsNone(self.detector.last_feature_bbox)
+
+        self.packet["observed"] = False
+        self.world = 0.
+        estimated = self.tracker.update(self.flash, 10.10, map_id="1")
+        self.assertEqual(estimated.prediction_source, "world")
+        self.assertEqual(estimated.estimate_diagnostic.limit_s, .20)
+        self.assertIsNone(estimated.world_prediction_age_s)
+        self.assertEqual(estimated.predicted_feet, (180., 142.))
+        self.assertEqual(estimated.last_bbox, BODY)
+        self.assertEqual((estimated.bbox, estimated.feet), (None, None))
+        self.assertEqual((estimated.facing, estimated.face_score, estimated.face_margin), ("right", 0., 0.))
+        self.detector._detect_facing_direction.assert_called_once()
+
+        self.world = .30
+        held = self.tracker.update(self.flash, 10.15, map_id="1")
+        self.assertEqual(held.prediction_source, "held")
+        self.assertEqual(held.predicted_feet, FEET)
+
+        expired = self.tracker.update(self.flash, 10.201, map_id="1")
+        self.assertEqual((expired.last_bbox, expired.predicted_feet, expired.facing), (None, None, ""))
+
+    def test_current_frame_optical_flow_is_estimated_and_flash_only_holds_anchor(self):
+        self.tracker.update(self.frame, 10., map_id="1")
+        self.packet["observed"] = False
+        shifted = cv2.warpAffine(self.frame, np.float32([[1, 0, 7], [0, 1, 3]]), (360, 240))
+        estimate = self.tracker.update(shifted, 10.06, map_id="1")
+        self.assertEqual(estimate.prediction_source, "flow")
+        np.testing.assert_allclose(estimate.predicted_feet, (179, 142), atol=.7)
+        self.assertIsNone(estimate.bbox)
+        self.assertIsNone(estimate.feet)
+
+        held = self.tracker.update(self.flash, 10.12, map_id="1")
+        self.assertEqual(held.prediction_source, "held")
+        self.assertEqual(held.predicted_feet, FEET)
+        self.packet["observed"] = True
+        self.packet["feet"] = (179, 142)
+        recovered = self.tracker.update(shifted, 10.16, map_id="1")
+        self.assertEqual((recovered.bbox, recovered.feet), (BODY, (179, 142)))
+        self.assertIsNone(recovered.predicted_feet)
+
+    def test_map_epoch_shape_and_conflict_drop_previous_anchor(self):
+        changes = (
+            dict(map_id="2"),
+            dict(stream_epoch=7),
+            dict(shape=(248, 360, 3)),
+            dict(conflicted=True),
+        )
+        for i, change in enumerate(changes):
+            with self.subTest(change=change):
+                self.tracker.calibration_scope = None
+                self.packet.update(observed=True, conflicted=False)
+                now = 10. + i
+                self.tracker.update(self.frame, now, map_id="1", stream_epoch=6)
+                args = dict(map_id="1", stream_epoch=6)
+                args.update({k: v for k, v in change.items() if k in args})
+                self.packet.update(observed=False, conflicted=change.get("conflicted", False))
+                frame = np.full(change.get("shape", self.frame.shape), 255, dtype=np.uint8)
+                result = self.tracker.update(frame, now + .1, **args)
+                self.assertEqual((result.last_bbox, result.predicted_feet, result.facing), (None, None, ""))
+
+    def test_automatic_profile_cannot_publish_direction_confidence(self):
+        self.calibrated_facing = False
+        result = self.tracker.update(self.frame, 10., map_id="1")
+        self.assertEqual(result.bbox, BODY)
+        self.assertEqual((result.facing, result.face_score, result.face_margin), ("", 0., 0.))
+        self.detector._detect_facing_direction.assert_not_called()
+
+    def test_native_facing_hysteresis_does_not_publish_the_other_side_as_proof(self):
+        self.tracker.update(self.frame, 10., map_id="1")
+        self.faces = (.68, .91)
+        pending = self.tracker.update(self.frame, 10.03, map_id="1")
+        self.assertEqual((pending.facing, pending.face_score, pending.face_margin), ("right", 0., 0.))
+        self.winning_face = "left"
+        accepted = self.tracker.update(self.frame, 10.06, map_id="1")
+        self.assertEqual(accepted.facing, "left")
+        self.assertAlmostEqual(accepted.face_score, .91)
+
+    def test_native_facing_templates_identify_two_current_frame_orientations(self):
+        stamp = np.random.default_rng(20).integers(30, 230, (18, 16), dtype=np.uint8)
+        opposite = cv2.flip(stamp, 1)
+        with TemporaryDirectory() as assets:
+            detector = PlayerLocalizer(assets)
+            detector.facing_templates_gray = {"right": stamp, "left": opposite}
+            detector.two_stage_profile = {"offset_from_feet_y": 33}
+            self.locator.detector = detector
+            detector.player_localization_is_fresh = lambda: True
+            for at, template, expected in ((10., stamp, "right"), (10.03, opposite, "left")):
+                frame = np.zeros_like(self.frame)
+                frame[88:106, 164:180] = cv2.cvtColor(template, cv2.COLOR_GRAY2BGR)
+                observed = self.tracker.update(frame, at, map_id="1")
+                self.assertEqual(observed.facing, expected)
+                self.assertGreater(observed.face_score, .95)
+                self.assertGreater(observed.face_margin, .1)

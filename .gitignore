@@ -1,0 +1,15 @@
+__pycache__/
+.venv/
+.pytest_cache/
+.env
+.env.*
+_data/
+config.json
+*.log
+*.bak
+*.onnx
+*.pt
+*.pth
+*.dll
+*.exe
+*.dat

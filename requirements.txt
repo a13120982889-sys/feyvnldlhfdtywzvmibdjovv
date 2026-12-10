@@ -1,0 +1,9 @@
+opencv-python
+numpy
+Pillow
+mss
+pywin32
+pyserial>=3.5
+ultralytics
+torch
+rapidocr-onnxruntime==1.4.4

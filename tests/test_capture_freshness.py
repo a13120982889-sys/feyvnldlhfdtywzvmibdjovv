@@ -1,0 +1,431 @@
+import ast
+from dataclasses import replace
+from pathlib import Path
+from queue import Empty, Queue
+from threading import Event, Lock
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import Mock, patch
+import time
+
+import numpy as np
+
+from vision_module import frame_source
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def isolated_methods(path, class_name, names):
+    source = ROOT / path
+    tree = ast.parse(source.read_text(encoding="utf-8-sig"))
+    cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == class_name)
+    methods = [node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name in names]
+    namespace = {"time": time}
+    exec(compile(ast.Module(body=methods, type_ignores=[]), str(source), "exec"), namespace)
+    return namespace
+
+
+class CaptureFixture:
+    kind = "capture_card"
+    name = "test capture"
+
+    def __init__(self):
+        self.frames = Queue()
+        self.stream_epoch = 0
+        self.timing = None
+        self.closed = Event()
+
+    def frame_timing(self):
+        return self.timing
+
+    def put(self, value, *, age=0.0, signal="video"):
+        frame = np.full((3, 4, 3), value, dtype=np.uint8)
+        self.frames.put((frame, (self.stream_epoch, time.monotonic() - age, time.time() - age, signal)))
+        return frame
+
+    def grab(self):
+        try:
+            frame, self.timing = self.frames.get(timeout=0.03)
+            return frame
+        except Empty:
+            return None
+
+    def close(self):
+        self.closed.set()
+
+
+class CaptureFreshnessTests(TestCase):
+    def open_hub(self, inner):
+        with patch.object(frame_source, "_win_timer_1ms"):
+            hub = frame_source.LatestFrameHub(inner, reader_fps=0)
+        self.addCleanup(hub.close)
+        return hub
+
+    def test_worker_restart_cannot_retimestamp_old_producer_frame(self):
+        inner = CaptureFixture()
+        hub = self.open_hub(inner)
+        old = inner.put(70, age=2.75)
+        sample = hub.wait_for_new_sample(None)
+        self.assertIs(sample.frame, old)
+        self.assertGreater(time.time() - sample.captured_at, 2.7)
+        self.assertEqual(hub.sample_issue(sample), "awaiting")
+        self.assertIsNone(hub.wait_for_new_frame(None, timeout=0.01))
+        self.assertIsNone(hub.wait_for_new_sample(sample.sequence, timeout=0.01))
+
+        new = inner.put(90)
+        current = hub.wait_for_new_sample(sample.sequence)
+        self.assertIs(current.frame, new)
+        self.assertEqual(hub.capture_issue(), "")
+
+    def test_duplicate_pixels_keep_content_age_and_changed_frame_recovers(self):
+        inner = CaptureFixture()
+        hub = self.open_hub(inner)
+        inner.put(70, age=frame_source.CAPTURE_FREEZE_SEC + 0.01)
+        first = hub.wait_for_new_sample(None)
+        inner.put(70)
+        duplicate = hub.wait_for_new_sample(first.sequence)
+        self.assertIsNot(duplicate.frame, first.frame)
+        self.assertEqual(duplicate.content_since, first.content_since)
+        self.assertEqual(hub.capture_issue(), "frozen")
+
+        inner.put(71)
+        fresh = hub.wait_for_new_sample(duplicate.sequence)
+        self.assertEqual(fresh.content_since, fresh.captured_mono)
+        self.assertEqual(hub.capture_issue(), "")
+
+    def test_reopen_invalidates_previous_epoch_even_when_pixels_match(self):
+        inner = CaptureFixture()
+        hub = self.open_hub(inner)
+        inner.put(70)
+        previous = hub.wait_for_new_sample(None)
+        inner.stream_epoch += 1
+        self.assertEqual(hub.capture_issue(), "awaiting")
+
+        inner.put(70)
+        current = hub.wait_for_new_sample(previous.sequence)
+        self.assertNotEqual(previous.epoch, current.epoch)
+        self.assertEqual(current.content_since, current.captured_mono)
+        self.assertEqual(hub.capture_issue(), "")
+
+        inner.put(255, signal="hdcp")
+        hub.wait_for_new_sample(current.sequence)
+        self.assertEqual(hub.capture_issue(), "hdcp")
+
+    def test_no_signal_remains_visible_and_recovers_without_reopening(self):
+        inner = CaptureFixture()
+        hub = self.open_hub(inner)
+        banner = inner.put(10, signal="no_signal")
+        sample = hub.wait_for_new_sample(None)
+        self.assertIs(hub.grab(), banner)
+        self.assertIsNone(hub.grab_action_frame())
+        self.assertEqual(hub.capture_issue(), "no_signal")
+
+        video = inner.put(20)
+        recovered = hub.wait_for_new_sample(sample.sequence)
+        self.assertEqual(recovered.epoch, sample.epoch)
+        self.assertIs(hub.grab_action_frame(), video)
+        self.assertEqual(hub.capture_issue(), "")
+
+    def test_blank_hdmi_distinguishes_dark_game_ui(self):
+        frame = np.full((180, 320, 3), 8, dtype=np.uint8)
+        self.assertEqual(frame_source._capture_input_signal(frame), "blank")
+        frame[170:174, 20:90] = (18, 35, 145)
+        self.assertEqual(frame_source._capture_input_signal(frame), "video")
+
+    def test_blocked_driver_read_does_not_block_close_caller(self):
+        inner = CaptureFixture()
+        in_read = Event()
+        resume = Event()
+
+        def read():
+            in_read.set()
+            resume.wait(1.0)
+            return None
+
+        inner.grab = read
+        hub = self.open_hub(inner)
+        try:
+            self.assertTrue(in_read.wait(0.5))
+            self.assertFalse(hub.close(timeout=0.02))
+            self.assertFalse(inner.closed.is_set())
+            self.assertEqual(hub.capture_issue(), "awaiting")
+        finally:
+            resume.set()
+        self.assertTrue(hub.close(timeout=0.5))
+        self.assertTrue(inner.closed.is_set())
+
+    def test_card_records_decoder_arrival_before_frame_processing(self):
+        fixture = frame_source.CaptureCardSource.__new__(frame_source.CaptureCardSource)
+        decoded = np.ones((3, 4, 3), np.uint8)
+        clock = SimpleNamespace(now=45.0)
+        capture_clock = SimpleNamespace(monotonic=lambda: clock.now, perf_counter=lambda: clock.now,
+                                        perf_counter_ns=lambda: round(clock.now * 1e9),
+                                        time=lambda: clock.now + 100.0)
+        fixture.cap = SimpleNamespace(isOpened=lambda: True, read=lambda: (True, decoded))
+        fixture.stream_epoch = 4
+        fixture._signal_snapshot = (45.0, "video", (4, 3))
+        fixture._io_lock = Lock()
+        fixture._observe_input_frame = Mock()
+        fixture._rate_tick = Mock()
+        fixture._maybe_crop = lambda frame: frame
+        fixture._perf_tick = Mock()
+
+        def fit(frame):
+            clock.now += 0.12
+            return frame
+
+        fixture._fit = fit
+        with patch.object(frame_source, "time", capture_clock):
+            self.assertIs(fixture.grab(), decoded)
+        self.assertEqual(fixture.frame_timing(), (4, 45.0, 145.0, "video"))
+        self.assertEqual(fixture.captured_perf_ns, 45_000_000_000)
+        self.assertGreater(clock.now, fixture.frame_timing()[1])
+
+
+class CaptureConsumerTests(TestCase):
+    def test_worker_rejects_old_sample_and_resumes_after_long_dropout(self):
+        from vision_module.vision_panel import VisionPanel
+
+        now = time.monotonic()
+        frame = np.zeros((3, 4, 3))
+        stale = frame_source.FrameSample(frame, 1, 0, 10.0, now - 3, now - 3)
+        first = frame_source.FrameSample(frame + 1, 2, 0, 20.0, now, now,
+                                         captured_perf_ns=time.perf_counter_ns())
+        expired_during_inference = frame_source.FrameSample(frame + 2, 3, 0, 25., now, now)
+        resumed = frame_source.FrameSample(frame + 3, 4, 0, 30.0, now, now)
+        timeline = iter([stale, first, expired_during_inference, *[None] * 14, resumed])
+        stop = Event()
+        recorded, published = [], []
+        expired = False
+
+        def sample_issue(sample):
+            if sample is None or sample is stale or (expired and sample is expired_during_inference):
+                return "awaiting"
+            return ""
+
+        def observe(panel, sample, result, inference):
+            self.assertIs(panel._last_capture_sample, sample)
+            self.assertFalse(panel._res_lock.locked())
+            published.append((sample.sequence, result, inference))
+
+        source = SimpleNamespace(sample_issue=sample_issue, capture_issue=lambda: "")
+        player = SimpleNamespace(bbox=(1, 1, 2, 2), nameplate_status="人物已锁定")
+
+        def detect(image, _detected, _capture_mono):
+            nonlocal expired
+            if image is expired_during_inference.frame:
+                expired = True
+            return player
+        panel = SimpleNamespace(
+            frame_source=source, vision_on=True, cfg={}, _nearby_map=(None,), _worker_stop=stop,
+            _res_lock=Lock(), _reload_pending=False, _role_reset_pending=False,
+            _published_frame_observer=observe, _nearby_mob=Mock(), _frame_seq=0,
+            yolo=None, tracker=None, _cw_yolo_selected=lambda: False, _use_yolo=lambda: False,
+            _track_nameplate_player=Mock(side_effect=detect),
+            monster=SimpleNamespace(detect=Mock(return_value=[])), _filter_monsters=lambda state, mobs, **_: mobs,
+            _verify_pending=Mock(), _log=Mock(), last_state=None, last_monsters=[], last_frame_ts=0.0,
+            _last_capture_ts=0.0, _last_capture_sample=None, _result_source=None, _last_yolo_preview_mobs=None,
+        )
+        panel._result_is_current = lambda: VisionPanel._result_is_current(panel)
+
+        def read(previous):
+            recorded.append(VisionPanel.latest(panel))
+            sample = next(timeline, None)
+            if len(recorded) == 19:
+                stop.set()
+            return sample
+
+        source.wait_for_new_sample = read
+        with patch.object(stop, "wait", return_value=False):
+            VisionPanel._worker_run(panel, SimpleNamespace(source=source))
+        self.assertEqual(panel._track_nameplate_player.call_count, 3)
+        self.assertEqual(published, [(2, player, None), (4, player, None)])
+        self.assertIsNone(recorded[1]["player"])
+        self.assertEqual(recorded[2]["capture_ts"], 20.0)
+        self.assertIs(recorded[2]["player"], player)
+        timing = recorded[2]["timing"]
+        self.assertEqual(timing["capture_sequence"], 2)
+        self.assertEqual(timing["captured_ns"], first.captured_perf_ns)
+        self.assertLessEqual(timing["captured_ns"], timing["recognition_started_ns"])
+        self.assertLessEqual(timing["recognition_started_ns"], timing["published_ns"])
+        self.assertIsNone(timing["yolo_ready_ns"])
+        self.assertEqual(recorded[3]["capture_ts"], 20.0)
+        self.assertTrue(all(item["player"] is None for item in recorded[4:18]))
+        self.assertTrue(all(item["timing"] is None for item in recorded[4:18]))
+        self.assertEqual(recorded[18]["capture_ts"], 30.0)
+        self.assertIs(recorded[18]["player"], player)
+
+    def test_inflight_capture_cannot_advance_nameplate_on_map_change_or_expiry(self):
+        from vision_module.vision_panel import PlayerState, VisionPanel
+
+        for interrupted_at in ("capture", "inference", "expiry"):
+            with self.subTest(interrupted_at=interrupted_at):
+                now = time.monotonic()
+                pixels = np.zeros((3, 4, 3), dtype=np.uint8)
+                before = frame_source.FrameSample(pixels, 1, 0, 10., now, now)
+                after = frame_source.FrameSample(pixels + 1, 2, 0, 20., now + .016, now + .016)
+                stop = Event()
+                samples = iter((before, after))
+                previous_map = ("111",)
+                seen, published = [], []
+                expired = False
+
+                def read(previous):
+                    sample = next(samples, None)
+                    if sample is before and interrupted_at == "capture":
+                        VisionPanel.set_overlap_map(panel, "222")
+                    if sample is None:
+                        stop.set()
+                    return sample
+
+                def detect(image, **_options):
+                    nonlocal expired
+                    detector.inference_count += 1
+                    if image is before.frame:
+                        if interrupted_at == "inference":
+                            VisionPanel.set_overlap_map(panel, "222")
+                        elif interrupted_at == "expiry":
+                            expired = True
+                    return PlayerState(), []
+
+                def track(image, _detection, captured_mono):
+                    seen.append((int(image[0, 0, 0]), captured_mono))
+                    return PlayerState(predicted=True)
+
+                source = SimpleNamespace(wait_for_new_sample=read,
+                                         sample_issue=lambda s: "awaiting" if s is before and expired else "")
+                detector = SimpleNamespace(cfg={}, has_self=True, separates_pets=True, loaded=True, available=True,
+                                           reset_overlap=Mock(), detect=Mock(side_effect=detect),
+                                           inference_count=0, minimap_box=None, preview_monsters=())
+                panel = SimpleNamespace(
+                    frame_source=source, vision_on=True, cfg={}, _nearby_map=previous_map,
+                    _result_map=previous_map, _worker_stop=stop, _res_lock=Lock(), _reload_pending=False,
+                    _role_reset_pending=False, _nearby_mob=Mock(), _frame_seq=0, yolo_frame_count=0,
+                    yolo=detector, tracker=None, _cw_yolo_selected=lambda: True, _use_yolo=lambda: True,
+                    _track_nameplate_player=track, _filter_monsters=lambda state, mobs, **_: mobs,
+                    _published_frame_observer=lambda _panel, sample, *_: published.append(sample.sequence),
+                    _verify_pending=Mock(), _log=Mock(),
+                )
+                with patch.object(stop, "wait", return_value=False):
+                    VisionPanel._worker_run(panel, SimpleNamespace(source=source))
+                self.assertEqual(seen, [(1, after.captured_mono)])
+                self.assertEqual(published, [2])
+                self.assertEqual(detector.detect.call_count, 1 if interrupted_at == "capture" else 2)
+                timing = panel._result_timing
+                self.assertEqual(timing["capture_sequence"], 2)
+                self.assertLessEqual(timing["recognition_started_ns"], timing["yolo_started_ns"])
+                self.assertLessEqual(timing["yolo_started_ns"], timing["yolo_ready_ns"])
+                self.assertLessEqual(timing["yolo_ready_ns"], timing["published_ns"])
+
+    def test_panel_withholds_previous_detection_until_new_source_publishes(self):
+        methods = isolated_methods("vision_module/vision_panel.py", "VisionPanel",
+                                   {"latest", "latest_nameplate_status", "_result_is_current"})
+        now = time.monotonic()
+        sample = frame_source.FrameSample(np.zeros((3, 4, 3)), 1, 0, time.time(), now, now)
+        hub = frame_source.LatestFrameHub.__new__(frame_source.LatestFrameHub)
+        hub.inner = SimpleNamespace(stream_epoch=0)
+        hub.kind = "capture_card"
+        hub._stop = Event()
+        hub._lock = Lock()
+        hub._sample = sample
+        profile = object()
+        current = SimpleNamespace(nameplate_status="人物已锁定")
+        panel = SimpleNamespace(_res_lock=Lock(), frame_source=hub, _result_source=hub,
+                                _last_capture_sample=sample, vision_on=True, _cap_failed=False,
+                                last_state=current, last_monsters=[(1.0, 20, 20, 20, 20)],
+                                last_frame_ts=sample.captured_at, _last_capture_ts=sample.captured_at,
+                                _nameplate_tracker=profile)
+        panel._result_is_current = lambda: methods["_result_is_current"](panel)
+        self.assertIs(methods["latest"](panel)["player"], current)
+        panel._last_capture_sample = replace(sample, captured_mono=now - 1.0)
+        stale = methods["latest"](panel)
+        self.assertIsNone(stale["player"])
+        self.assertEqual(stale["monsters"], [])
+        self.assertEqual(methods["latest_nameplate_status"](panel), "")
+        self.assertIs(panel._nameplate_tracker, profile)
+        panel._result_source = None
+        panel._last_capture_sample = sample
+        self.assertIsNone(methods["latest"](panel)["player"])
+        panel._result_source = hub
+        self.assertEqual(methods["latest_nameplate_status"](panel), "人物已锁定")
+
+    def test_map_change_withholds_previous_monsters_until_new_result(self):
+        methods = isolated_methods("vision_module/vision_panel.py", "VisionPanel",
+                                   {"latest", "_result_is_current", "set_overlap_map"})
+        previous = ("010004134",)
+        player = object()
+        monsters = [(1.0, 20, 20, 20, 20)]
+        panel = SimpleNamespace(_res_lock=Lock(), vision_on=True, last_state=player, last_monsters=monsters,
+                                last_frame_ts=1.0, _last_capture_ts=1.0,
+                                _nearby_map=previous, _result_map=previous)
+        panel._result_is_current = lambda: methods["_result_is_current"](panel)
+
+        methods["set_overlap_map"](panel, "010004134")
+        self.assertEqual(methods["latest"](panel)["monsters"], monsters)
+        methods["set_overlap_map"](panel, "010004136")
+        self.assertIsNone(methods["latest"](panel)["player"])
+        self.assertEqual(methods["latest"](panel)["monsters"], [])
+        methods["set_overlap_map"](panel, "010004134")
+        self.assertEqual(methods["latest"](panel)["monsters"], [])
+
+        panel._result_map = panel._nearby_map
+        self.assertIs(methods["latest"](panel)["player"], player)
+
+    def test_app_pauses_once_recovers_and_still_stops_hdcp(self):
+        run_capture = isolated_methods("ceshi_latest.py", "App", {"_capture_actions_ready"})["_capture_actions_ready"]
+        issue = Mock(return_value="")
+        bot = SimpleNamespace(set_vision=Mock(), _smart_exit=Mock(), _nav_pause_freeze=Mock(),
+                              kc=SimpleNamespace(clear_burst=Mock()), st="attack", ATTACK="attack",
+                              CRUISE="cruise", wps=[(60, 120)], _enter_nav_horiz=Mock())
+        status = Mock(return_value=("video", ""))
+        app = SimpleNamespace(bot=bot, _frame_source=SimpleNamespace(capture_issue=issue),
+                              _capture_status=status, _stop=Mock(), log=Mock())
+        self.assertTrue(run_capture(app))
+        status.return_value = ("no_signal", "")
+        self.assertFalse(run_capture(app))
+        status.return_value = ("video", "")
+        issue.return_value = "frozen"
+        self.assertFalse(run_capture(app))
+        bot.set_vision.assert_called_once_with(None)
+        bot._smart_exit.assert_called_once_with(None)
+        bot.kc.clear_burst.assert_called_once()
+        bot._enter_nav_horiz.assert_called_once()
+        self.assertEqual(bot.st, bot.CRUISE)
+        app._stop.assert_not_called()
+        issue.return_value = ""
+        self.assertTrue(run_capture(app))
+        self.assertFalse(app._capture_run_paused)
+        bot.wps = []
+        bot._enter_nav_horiz.reset_mock()
+        issue.return_value = "frozen"
+        self.assertFalse(run_capture(app))
+        bot._enter_nav_horiz.assert_not_called()
+        status.return_value = ("hdcp", "")
+        self.assertFalse(run_capture(app))
+        app._stop.assert_called_once()
+
+    def test_potion_waits_for_valid_capture_and_fresh_reading(self):
+        run_potion = isolated_methods("ceshi_latest.py", "App", {"_potion_loop"})["_potion_loop"]
+        source = SimpleNamespace(grab_action_frame=Mock(return_value=None))
+        results = Mock(return_value=(False, None, 0, None, False, 10, 10, time.monotonic() - 1))
+        send_key = Mock()
+        app = SimpleNamespace(_auto_potion_on=True, _capture_run_paused=False, _frame_source=source,
+                              _source_ready=Mock(return_value=(True, "")), _potion_loop=Mock(),
+                              root=SimpleNamespace(winfo_exists=lambda: True, after=Mock()),
+                              bot=SimpleNamespace(run=True, _detection_thread=SimpleNamespace(get_all_results=results),
+                                                  kc=SimpleNamespace(tap=send_key)),
+                              hp_thresh_var=Mock(**{"get.return_value": 50}),
+                              mp_thresh_var=Mock(**{"get.return_value": 30}),
+                              hp_key_var=Mock(**{"get.return_value": "shift"}),
+                              mp_key_var=Mock(**{"get.return_value": "end"}),
+                              _last_hp_potion=0.0, _last_mp_potion=0.0, log=Mock())
+
+        run_potion(app)
+        results.assert_not_called()
+        source.grab_action_frame.return_value = object()
+        run_potion(app)
+        send_key.assert_not_called()
+        results.return_value = (*results.return_value[:-1], time.monotonic())
+        run_potion(app)
+        self.assertEqual([call.args[0] for call in send_key.call_args_list], ["shift", "end"])
