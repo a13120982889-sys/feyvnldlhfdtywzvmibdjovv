@@ -202,6 +202,16 @@ class TombGroupPriorityTests(TestCase):
         self.assertEqual(self.preview(
             frame, world_confirmed=(self.other,), world_dying=(), player_candidates=(self.other[1:5],)), ())
 
+    def test_world_barless_match_does_not_duplicate_a_current_box_for_the_same_hint(self):
+        frame = scene(extra_bar=False)
+        self.detector._preview_sample = (self.detector._preview_map, 10., frame, (), (self.other,))
+        primary = (.89, 334, 126, 49, 54)
+        shifted_match = (.83, 360, 126, 49, 54)
+        with patch.object(self.detector, "_match", return_value=shifted_match):
+            current = self.detector._preview_current_skeletons(
+                frame, (primary,), None, (), True, 10., world_confirmed=(self.other,), world_dying=())
+        self.assertEqual(current, ())
+
     def test_health_guides_roi_returns_frame_coordinates(self):
         self.assertEqual(monster_health_bar_centers(scene(), (340, 70, 420, 130)), ((372, 106),))
         self.assertEqual(monster_health_bar_centers(scene(), (430, 70, 460, 130)), ())

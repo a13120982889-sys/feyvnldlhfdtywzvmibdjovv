@@ -82,7 +82,8 @@ def locator_settings(map_id):
 _DIM_NAME_GAMMA = .60
 _DIM_NAME_TABLE = np.rint(255 * (np.arange(256) / 255.) ** _DIM_NAME_GAMMA).astype(np.uint8)
 _OCCLUSION_SECONDS = .20
-_DUPLICATE_CAPTURE_GRACE = .08
+_DUPLICATE_CAPTURE_GRACE = .15
+_DUPLICATE_CAPTURE_MAX_FRAMES = 4
 LOST_STATIONARY_S_MAX_AGE = 1.0
 _COMBAT_JITTER_MINIMAP_PX = 1.5
 _COMBAT_SETTLED_WINDOW = .16
@@ -283,7 +284,10 @@ class StandaloneRoleTracker:
         if (context.get("map_id"), context.get("world_basis")) != basis:
             trace["jitter_reject_reason"] = "anchor_basis_changed"
             return None
-        if not 0 < now - last_sample <= .25:
+        sample_age = now - last_sample
+        if not 0 < sample_age <= .25 and not (
+                self._settling_world_anchor is None
+                and self._can_hold_stationary_anchor(context, prior, now, self.motion_reference[1])):
             trace["jitter_reject_reason"] = "anchor_not_current"
             return None
 
@@ -379,14 +383,44 @@ class StandaloneRoleTracker:
         trace["jitter_mode"] = "awaiting_settle"
         return None
 
+    def _can_hold_stationary_anchor(self, context, prior, now, measured_feet):
+        anchor = self._stationary_world_anchor
+        if anchor is None:
+            return False
+        basis, reference, last_sample, anchor_camera, anchor_feet = anchor
+        camera = prior.get("camera_world")
+        if ((context.get("map_id"), context.get("world_basis")) != basis
+                or not 0 < now - last_sample <= STATIONARY_WORLD_ESTIMATE_MAX_AGE
+                or anchor_camera is None or camera is None):
+            return False
+
+        history = prior.get("recent_raw_world") or ()
+        if history and (history[-1] != (context["observed_at"], tuple(context["world"]))
+                        or any(not 0 < right[0] - left[0] <= _COMBAT_HISTORY_MAX_GAP
+                               for left, right in zip(history, history[1:]))):
+            return False
+        steps = context.get("steps", (1., 1.))
+        samples = [sample for _, sample in history] or [context["world"]]
+        for sample in samples:
+            offset = self._minimap_pixel_offset(sample, reference, steps)
+            if offset is None or abs(offset[0]) > .5 + 1e-6 or abs(offset[1]) > _COMBAT_SETTLED_VERTICAL_PX + 1e-6:
+                return False
+        scale = PlayerCameraPrior._scale(context)
+        projected = tuple(foot + (origin - current) * scale
+                          for foot, origin, current in zip(anchor_feet, anchor_camera, camera))
+        return math.dist(projected, measured_feet) <= _LOST_STATIONARY_MAX_SCREEN_SHIFT
+
     def _lost_stationary_owner(self, context, now, point, age, anchor_age, *, stationary_jitter=False):
         anchor = self._stationary_world_anchor
         self._stationary_world_anchor = None
         if anchor is None or not 0 < age <= LOST_STATIONARY_S_MAX_AGE:
             return None
         basis, world, last_sample, anchor_camera, anchor_feet = anchor
+        # A jitter projection has already revalidated the old reference
+        # against a complete sequence of current minimap samples.
+        sample_limit = STATIONARY_WORLD_ESTIMATE_MAX_AGE if stationary_jitter else .25
         if ((context.get("map_id"), context.get("world_basis")) != basis
-                or not 0 < now - last_sample <= .25):
+                or not 0 < now - last_sample <= sample_limit):
             return None
         steps = context.get("steps", (1., 1.))
         if not stationary_jitter and any(abs(current - original) > min(max(1., abs(step)), 8.)
@@ -516,6 +550,21 @@ class StandaloneRoleTracker:
         if not world_blocker and not bounded(point):
             world_blocker = "world_projection_drift"
 
+        hold_anchor = (
+            stationary_blocker in ("minimap_motion_unverified", "stationarity_unverified")
+            and not world_blocker and age <= STATIONARY_WORLD_ESTIMATE_MAX_AGE
+            and projection_delta is not None and projection_delta <= _LOST_STATIONARY_MAX_SCREEN_SHIFT
+            and anchor_age is not None and 0 <= anchor_age <= STATIONARY_WORLD_ESTIMATE_MAX_AGE
+            and trace["jitter_reject_reason"] in ("history_too_short", "history_span_out_of_bounds", "anchor_not_current")
+            and self._can_hold_stationary_anchor(context, prior, now, measured_feet)
+        )
+        if hold_anchor and extended:
+            # A transient stationarity blocker can keep the confirmed pose on
+            # screen. It supplies no current position proof or combat evidence.
+            trace["applied_projected_feet"] = measured_feet
+            return estimate("stationary_anchor_hold", **options, predicted_feet=measured_feet,
+                            prediction_source="held")
+
         lost_owner = None
         if (not stationary_blocker and not world_blocker
                 and anchor_age is not None and 0 <= anchor_age <= LOST_STATIONARY_S_MAX_AGE):
@@ -523,7 +572,7 @@ class StandaloneRoleTracker:
                                                      stationary_jitter=stationary_jitter)
             if lost_owner is not None:
                 trace["applied_projected_feet"] = tuple(point)
-        else:
+        elif not hold_anchor:
             self._stationary_world_anchor = None
         # Retain the original reference while checking a small nudge. Pending
         # positions never qualify as lost-stationary attack evidence.
@@ -575,7 +624,8 @@ class StandaloneRoleTracker:
             receive_age = received - self.last_capture_received
             age = self.last_capture - self.last_lock + receive_age
             held = (profile is not None and self.motion_reference is not None and self.last_box is not None
-                    and self.duplicate_captures <= 2 and not direction and 0 <= receive_age <= _DUPLICATE_CAPTURE_GRACE
+                    and self.duplicate_captures <= _DUPLICATE_CAPTURE_MAX_FRAMES and not direction
+                    and 0 <= receive_age <= _DUPLICATE_CAPTURE_GRACE
                     and self.last_capture - now <= _DUPLICATE_CAPTURE_GRACE and 0 <= age <= _OCCLUSION_SECONDS)
             if not held:
                 self._stationary_world_anchor = self._settling_world_anchor = None
@@ -652,7 +702,8 @@ class StandaloneRoleTracker:
                 frame, now, packet, prior, stationary_symmetric_combat=stationary_symmetric_combat,
                 direction=direction)
             occlusion_diagnostic = occluded["estimate_diagnostic"]
-            if occlusion_diagnostic.stationary_blocker == "minimap_outlier_pending":
+            if (occlusion_diagnostic.stationary_blocker == "minimap_outlier_pending"
+                    or occlusion_diagnostic.reason == "stationary_anchor_hold"):
                 options["minimap_world_sample"] = None
             return RoleObservation(**occluded, **options)
         self.last_box = tuple(bbox)

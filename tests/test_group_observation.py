@@ -276,6 +276,47 @@ class GroupObservationTests(TestCase):
                 self.assertEqual(packet["continuity_count"], hints)
                 self.assertEqual(packet["live_mobs"], expected)
 
+    def test_single_confirmed_tomb_hint_requires_a_distinct_current_target(self):
+        owner = (240, 100, 40, 46)
+        known = (.81, 168, 104, 32, 42)
+        distinct = (.76, 318, 102, 37, 43)
+        prior_frame = np.zeros((320, 640, 3), dtype=np.uint8)
+        rng = np.random.default_rng(4134)
+        prior_frame[104:146, 168:200] = rng.integers(10, 220, (42, 32, 3), dtype=np.uint8)
+        frame = prior_frame.copy()
+        frame[102:145, 318:355] = rng.integers(10, 220, (43, 37, 3), dtype=np.uint8)
+        previous = FrameSample(prior_frame, 11, 4, 41.91, 14.91, 14.91)
+        sample = FrameSample(frame, 12, 4, 42., 15., 15.)
+        scope = (1, 2, 4, 0)
+        panel = VisionPanel.__new__(VisionPanel)
+        panel.cfg = {}
+        panel.attack_range_px, panel.attack_box_h = 140, 84
+        panel.yolo = SimpleNamespace(dying_detections=(), supports_dying_observation=True, player_candidates=())
+        panel._nearby_mob = Mock()
+        panel._stationary_symmetric_combat_lease = (14.90, 15.25)
+        confirmed = panel._make_group_observation(
+            scope, "010004134", previous, PlayerState(bbox=owner, locked=True), (known,), None, ())
+        state = PlayerState(locked=True, predicted=True, last_confirmed_bbox=owner,
+                            predicted_feet=(260, 146), prediction_source="world", world_prediction_age_s=.09,
+                            estimate_diagnostic=RoleEstimateDiagnostic("world", minimap_delta_px=(0., 0.)))
+
+        cases = (
+            ("hint alone", (), (), ()),
+            ("worker matched only the hint", (), (known,), ()),
+            ("target already in current frame", (known,), (known,), (known,)),
+            ("pixel rematch and a distinct target", (distinct,), (), (distinct, known)),
+            ("worker recovery and a distinct target", (distinct,), (known,), (distinct, known)),
+        )
+        for name, candidates, recovered, expected in cases:
+            with self.subTest(name=name), patch("vision_module.vision_panel.time.monotonic", return_value=15.03):
+                panel._nearby_mob.preview_skeletons.return_value = recovered
+                packet = panel._make_group_observation(
+                    scope, "010004134", sample, state, (), None, (), world_candidates=candidates,
+                    recover_world_group=True, confirmed_reference=(confirmed, prior_frame))
+                self.assertEqual(panel._nearby_mob.preview_skeletons.call_args.kwargs["world_confirmed"], (known,))
+                self.assertEqual(packet["continuity_count"], 1)
+                self.assertCountEqual(packet["live_mobs"], expected)
+
     def test_world_group_trace_compares_current_candidates_and_names_dropping_stage(self):
         sample = FrameSample(np.zeros((320, 640, 3), dtype=np.uint8), 12, 4, 42., 15., 15.)
         panel = SimpleNamespace(cfg={}, attack_range_px=50, attack_box_h=84,

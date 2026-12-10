@@ -777,7 +777,9 @@ class NearbyMobDetector:
             bar = monster_health_bar_for_box(frame, match[1:5])
             if barless:
                 confirmed = self._world_group_anchor(match, world_confirmed, world_dying)
-                if confirmed is None or any(_iou(confirmed, known[1:5]) >= _WORLD_GROUP_ANCHOR_IOU
+                # A fresh box that already covers the reference must not be
+                # counted again through a differently aligned barless match.
+                if confirmed is None or any(_iou(confirmed, known[1:5]) >= .35
                                             for known in (*primary, *current)):
                     continue
             elif bar is None:

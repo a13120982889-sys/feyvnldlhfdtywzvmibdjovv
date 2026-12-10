@@ -2113,9 +2113,12 @@ class VisionPanel:
                     observation = None
                     observation_required = group_scope is not None and use_full_frame_candidates and cw_yolo
                     role_diagnostic = getattr(st, "estimate_diagnostic", None)
-                    provisional_role_frame = (getattr(role_diagnostic, "reason", "") == "capture_not_new"
-                                              or getattr(role_diagnostic, "stationary_blocker", "")
-                                              == "minimap_outlier_pending")
+                    provisional_role_frame = (
+                        getattr(role_diagnostic, "reason", "") in ("capture_not_new", "stationary_anchor_hold")
+                        or getattr(role_diagnostic, "stationary_blocker", "") == "minimap_outlier_pending"
+                    )
+                    if provisional_role_frame:
+                        group_hold_mobs = ()
                     if observation_required and yolo_ran and not provisional_role_frame:
                         observation = VisionPanel._make_group_observation(
                             self, group_scope, context[0], sample, st, mobs,
@@ -2186,7 +2189,7 @@ class VisionPanel:
                         VisionPanel._publish_group_observation(self, group_scope, observation)
                         if (preview_scope is not None and observation is not None
                                 and observation["owner_state"] == "confirmed"):
-                            group_reference = ((observation, f) if len(observation["live_mobs"]) >= 2 else None)
+                            group_reference = (observation, f) if observation["live_mobs"] else None
                         self._last_capture_ts = capture_ts
                         if getattr(self, "_yolo_hit", True):
                             self._last_mobs = list(mobs) if mobs else []
@@ -2309,7 +2312,7 @@ class VisionPanel:
             return (), None
         bounds = attack_box_bounds(owner_box, self.attack_range_px, self.attack_box_h)
         references = tuple(mob for mob in previous["live_mobs"] if _GroupCandidateTrace._center_in(mob[1:5], bounds))
-        return (references, previous_frame) if len(references) >= 2 else ((), None)
+        return (references, previous_frame) if references else ((), None)
 
     def _recheck_world_group(self, sample, owner_box, candidates, references, previous_frame):
         bounds = attack_box_bounds(owner_box, self.attack_range_px, self.attack_box_h)
@@ -2410,7 +2413,20 @@ class VisionPanel:
                     recovered = filter_tomb_scenery(sample.frame, recovered)
                     recovered = self._remove_group_avatar(sample.frame, owner_box, recovered)
                     recovered = VisionPanel._filter_monster_size(self, recovered)
-                    candidates = filter_tomb_group_duplicates(sample.frame, (*candidates, *recovered))
+                    single_hint = len(confirmed_hints) == 1
+                    if single_hint:
+                        unique = []
+                        for mob in recovered:
+                            if not any(_iou4(mob[1:5], known[1:5]) >= .35 for known in (*candidates, *unique)):
+                                unique.append(mob)
+                        recovered = unique
+                    recovered_group = filter_tomb_group_duplicates(sample.frame, (*candidates, *recovered))
+                    # A single hint can corroborate a current pair, but cannot supply a lone vote.
+                    if not single_hint or sum(
+                        _GroupCandidateTrace._center_in(mob[1:5], bounds) for mob in recovered_group
+                        if len(mob) == 5 or mob[5] != "pred"
+                    ) >= 2:
+                        candidates = recovered_group
                     if group_trace is not None:
                         group_trace.stage("world_recovery_filtered", candidates)
                 if confirmed_hints and len(candidates) < 2:

@@ -64,11 +64,15 @@ class StandaloneRoleOcclusionTests(TestCase):
             packet["prior"].update(self.world_prior)
         return frame, packet
 
-    def test_capture_not_new_holds_two_frames_without_renewing_world_or_crossing_scope(self):
+    def test_capture_not_new_holds_four_frames_without_renewing_world_or_crossing_scope(self):
         with patch("vision_module.standalone_role.time.monotonic", return_value=50.) as wall:
+            self._configure_combat_jitter()
+            self.packet["observed"] = True
             first = self.tracker.update(self.frame, 10., map_id="1", stream_epoch=1)
             self.assertEqual(first.bbox, BODY)
-            for capture, received in ((10., 50.01), (9.99, 50.03)):
+            anchor = self.tracker._stationary_world_anchor
+            self.assertIsNotNone(anchor)
+            for capture, received in ((10., 50.01), (9.99, 50.03), (10., 50.10), (10., 50.14)):
                 wall.return_value = received
                 held = self.tracker.update(self.flash, capture, map_id="1", stream_epoch=1)
                 self.assertEqual(held.estimate_diagnostic.reason, "capture_not_new")
@@ -79,6 +83,7 @@ class StandaloneRoleOcclusionTests(TestCase):
                 self.assertIsNone(held.minimap_world_sample)
                 self.assertEqual((self.tracker.last_capture, self.tracker.last_lock,
                                   self.tracker.last_capture_received), (10., 10., 50.))
+                self.assertEqual(self.tracker._stationary_world_anchor, anchor)
             dropped = self.tracker.update(self.flash, 10., map_id="1", stream_epoch=1)
             self.assertEqual(dropped.estimate_diagnostic.reason, "capture_not_new")
             self.assertIsNone(dropped.last_bbox)
@@ -90,7 +95,7 @@ class StandaloneRoleOcclusionTests(TestCase):
     def test_duplicate_grace_does_not_survive_real_time_stall(self):
         with patch("vision_module.standalone_role.time.monotonic", return_value=50.) as wall:
             self.tracker.update(self.frame, 10., map_id="1")
-            wall.return_value = 50.15
+            wall.return_value = 50.151
             stale = self.tracker.update(self.flash, 10., map_id="1")
         self.assertEqual(stale.estimate_diagnostic.reason, "capture_not_new")
         self.assertIsNone(stale.predicted_feet)
@@ -254,14 +259,15 @@ class StandaloneRoleOcclusionTests(TestCase):
         self.tracker.update(self.frame, 10., map_id="1")
         self.packet["observed"] = False
 
-    def _jitter_observation(self, now, offsets, *, camera_x=28., screen=None, direction=0, combat=True):
+    def _jitter_observation(self, now, offsets, *, camera_x=28., screen=None, direction=0, combat=True,
+                            confirmed_map_id=None):
         points = tuple((stamp, (200. + dx * 16., 300. + dy * 11.4)) for stamp, dx, dy in offsets)
         self.world_context["world"] = points[-1][1]
         wx, wy = points[-1][1]
         self.world_prior.update(recent_raw_world=points, camera_world=(camera_x, 161.),
                                 screen=screen or (wx - camera_x, wy - 161.))
         return self.tracker.update(self.flash, now, map_id="1", stationary_symmetric_combat=combat,
-                                   direction=direction)
+                                   direction=direction, confirmed_map_id=confirmed_map_id)
 
     def test_combat_jitter_tolerance_keeps_position_anchored_through_both_windows(self):
         camera_x = 51.
@@ -287,6 +293,38 @@ class StandaloneRoleOcclusionTests(TestCase):
                 self.assertIsNone(result.last_bbox)
                 self.assertEqual(result.lost_stationary_owner[0], BODY)
                 self.assertAlmostEqual(result.lost_stationary_owner[1], stamp - 10.)
+
+    def test_transient_stationarity_blocker_keeps_pose_without_renewing_evidence(self):
+        geometry = {"map_id": 1}
+        self.tracker.geometry = SimpleNamespace(get=lambda _: geometry, close=Mock())
+        self.packet["yellow"] = True
+        self._configure_combat_jitter()
+        anchor = self.tracker._stationary_world_anchor
+        self.assertIsNotNone(anchor)
+        for stamp in (10.22, 10.30, 10.42, 10.54):
+            if stamp >= 10.30:
+                self.world_prior.update(yellow_moving=(False, False), stationary=(False, True))
+            hold = self._jitter_observation(stamp, [(stamp, .2, 0.)], confirmed_map_id="1")
+            self.assertEqual(hold.estimate_diagnostic.reason, "stationary_anchor_hold")
+            self.assertIn(hold.estimate_diagnostic.stationary_blocker,
+                          ("minimap_motion_unverified", "stationarity_unverified"))
+            self.assertEqual((hold.prediction_source, hold.last_bbox, hold.predicted_feet), ("held", BODY, FEET))
+            self.assertIsNone(hold.world_prediction_age_s)
+            self.assertIsNone(hold.lost_stationary_owner)
+            self.assertIsNone(hold.minimap_world_sample)
+            self.assertIs(self.tracker._stationary_world_anchor, anchor)
+        expired = self._jitter_observation(10.551, [(10.551, .2, 0.)])
+        self.assertIsNone(expired.predicted_feet)
+        self.assertIsNone(expired.lost_stationary_owner)
+
+    def test_transient_stationarity_hold_yields_to_freshly_verified_world_projection(self):
+        self._configure_combat_jitter()
+        hold = self._jitter_observation(10.22, [(10.22, .2, 0.)])
+        self.assertEqual(hold.estimate_diagnostic.reason, "stationary_anchor_hold")
+        current = self._jitter_observation(10.31, [(10.12, .1, 0.), (10.22, .2, 0.), (10.31, .1, 0.)])
+        self.assertEqual(current.prediction_source, "world")
+        self.assertIsNotNone(current.world_prediction_age_s)
+        self.assertEqual(self.tracker._stationary_world_anchor[2], 10.31)
 
     def test_combat_nudge_waits_for_settled_samples_then_keeps_both_age_limits(self):
         self._configure_combat_jitter()
