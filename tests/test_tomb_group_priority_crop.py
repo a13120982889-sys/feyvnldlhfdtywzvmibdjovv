@@ -64,3 +64,35 @@ class PrioritySkeletonCropTests(TestCase):
         self.model._onnx_forward.side_effect = RuntimeError("stand-in unavailable model")
         self.assertEqual(self.run_crop(self.one, self.two), (self.fallback,))
         self.assertTrue(self.detector._group_specialist_failed)
+
+    def test_world_without_health_bars_requires_strong_onnx_and_confirmed_overlap(self):
+        del self.detector._run_tomb_group
+        self.detector._tomb_group_detector = self.model
+        different = (1, .91, 70, 128, 124, 179)
+        self.model._onnx_forward.return_value = self.one, self.two, different
+        proof = ((.83, 270, 128, 54, 51), (.80, 360, 128, 60, 50))
+        strong = (.82, 270, 128, 54, 51)
+
+        without_proof = self.detector._run_tomb_group(self.scope, 4., self.frame)
+        self.assertEqual(without_proof[3], ())
+        self.model._onnx_forward.assert_not_called()
+
+        result = self.detector._run_tomb_group(self.scope, 4., self.frame, world_confirmed=proof, world_dying=())
+        self.assertEqual(result[3:], ((), (strong,)))
+        self.model._onnx_forward.assert_called_once_with(self.frame, reject_dying_overlap=True)
+
+        death = (.83, 272, 131, 50, 48)
+        for dying in (None, (death,)):
+            with self.subTest(dying=dying):
+                rejected = self.detector._run_tomb_group(
+                    self.scope, 4., self.frame, world_confirmed=proof, world_dying=dying)
+                self.assertEqual(rejected[3:], ((), ()))
+
+    def test_world_priority_retains_one_barless_onnx_match_on_broad_fallback(self):
+        self.model._onnx_forward.return_value = self.one, self.two
+        self.detector._run_tomb_group.return_value = self.scope, 4., self.frame, (), ()
+        proof = ((.83, 270, 128, 54, 51), (.80, 360, 128, 60, 50))
+        result = self.detector._run_priority_tomb_group(
+            self.scope, 4., self.frame, bounds=attack_box_bounds(self.player, *self.measured),
+            player=self.player, player_candidates=(), primary=(), world_confirmed=proof, world_dying=())
+        self.assertEqual(result[3:], ((), ((.82, 270, 128, 54, 51),)))

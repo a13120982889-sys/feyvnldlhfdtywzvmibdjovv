@@ -805,7 +805,8 @@ class CombatHandoffSimulationTest(unittest.TestCase):
                                 dying=(), held=(), scope=("tomb-i", 1), owner=None,
                                 owner_state="confirmed", owner_age=0., previous_empty=None,
                                 face="right", map_id=None, visible_offsets=None, has_observation=True,
-                                same_capture=False, snapshot_sequence=None, player_status=None, dying_supported=True):
+                                same_capture=False, snapshot_sequence=None, player_status=None, dying_supported=True,
+                                continuity_at=None):
         captured = cast_at + (elapsed if observed_at is None else observed_at)
         player_box = (sim.player_x - 13, sim.player_y, 26, 56)
         live = tuple(sim.mob_boxes(offsets))
@@ -818,6 +819,8 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         }
         if player_status is not None:
             observation["player_status"] = player_status
+        if continuity_at is not None:
+            observation.update(continuity_ts=cast_at + continuity_at, continuity_count=2)
         frame_data = {
             "group_observation": observation if has_observation else None,
             "group_hold_mobs": tuple(sim.mob_boxes(held)),
@@ -1258,6 +1261,37 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         self._observe_lost_stationary(sim, cast_at, .60, 2, (), owner_age=.60)
         self._observe_lost_stationary(sim, cast_at, .75, 3, (-46, 42), owner_age=.75)
         self.assertEqual(pressed, ["s"])
+
+    def test_post_s_world_continuity_retains_targets_without_casting_on_old_boxes(self):
+        for mode in ("fresh", "expired reference", "death"):
+            with self.subTest(mode=mode):
+                sim, pressed, cast_at = self._start_symmetric_group_on_route(gap=0., hold=.0)
+                box = sim.bot._vision["player"].bbox
+                owner = SimpleNamespace(bbox=None, predicted=True, locked=True, last_confirmed_bbox=box,
+                                        prediction_source="world", predicted_feet=(sim.player_x, sim.player_y + 56),
+                                        world_prediction_age_s=.12)
+                bot = sim.bot
+                bot._smart_burst_until = bot._smart_tap_t = cast_at + .08
+                self._observe_group_keyframe(sim, cast_at, .09, 2, (), owner=owner, owner_state="world",
+                                             owner_age=.09, continuity_at=0.,
+                                             dying=42 if mode == "death" else ())
+                self.assertEqual(pressed, ["s"])
+                self.assertEqual(bot._symmetric_evidence.live, ())
+                self.assertEqual(bot._symmetric_evidence.last_live_at, cast_at)
+                self._observe_group_keyframe(sim, cast_at, .13, 3, (), owner=owner, owner_state="world",
+                                             owner_age=.13, continuity_at=0.)
+                self.assertEqual(pressed, ["s"])
+                if mode == "expired reference":
+                    self._observe_group_keyframe(sim, cast_at, .20, 4, (), owner=owner, owner_state="world",
+                                                 owner_age=.20, continuity_at=0.)
+                if mode == "fresh":
+                    self.assertTrue(bot._symmetric_evidence.armed)
+                    self._observe_group_keyframe(sim, cast_at, .16, 5, 42, owner=owner, owner_state="world",
+                                                 owner_age=.16)
+                    self.assertEqual(pressed, ["s", "s"])
+                else:
+                    self.assertFalse(bot._symmetric_evidence.armed)
+                self.assertEqual(sim.keys.direction_presses, [])
 
     def test_post_s_world_estimate_recasts_only_with_fresh_evidence_and_without_movement(self):
         outcomes = ("fresh", "expired estimate", "old keyframe", "one target", "dying", "no proof", "moving")

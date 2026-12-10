@@ -28,13 +28,14 @@ class PreviewFuture:
 
 
 class PreviewExecutor:
-    def __init__(self, boxes=(), ready=True):
+    def __init__(self, boxes=(), ready=True, *, barless=()):
         self.boxes = boxes
         self.ready = ready
         self.futures = []
+        self.barless = barless
 
     def submit(self, callback, scope, started, frame):
-        future = PreviewFuture((scope, started, frame, self.boxes), self.ready)
+        future = PreviewFuture((scope, started, frame, self.boxes, self.barless), self.ready)
         self.futures.append(future)
         return future
 
@@ -126,6 +127,38 @@ class TombGroupPriorityTests(TestCase):
         executor.futures[0].ready = True
         self.assertEqual(self.preview(frame, at=10.08), (self.other,))
         self.assertEqual(len(executor.futures), 1)
+
+    def test_world_reuses_barless_worker_result_without_waiting_and_rematches_current_pixels(self):
+        executor = PreviewExecutor(ready=False, barless=(self.other,))
+        self.detector._preview_executor = executor
+        original = scene(extra_bar=False)
+        _, x, y, width, height = self.other
+        texture = np.random.default_rng(22).integers(0, 255, (height, width, 3), dtype=np.uint8)
+        original[y:y + height, x:x + width] = texture
+        current = scene(extra_bar=False)
+        current[y:y + height, x + 2:x + width + 2] = texture
+        proof = dict(world_confirmed=(self.other,), world_dying=())
+
+        self.assertEqual(self.preview(original, **proof), ())
+        self.assertEqual(self.detector.group_preview_status, "inference_queued")
+        self.assertEqual(executor.futures[0].waits, [])
+
+        self.detector.reset(preserve_preview=True)
+        executor.futures[0].ready = True
+        self.assertEqual(self.preview(current, at=10.12, **proof), ((self.other[0], x + 2, y, width, height),))
+        self.assertEqual(len(executor.futures), 1)
+
+    def test_world_does_not_reuse_barless_cached_target_without_current_proof(self):
+        frame = scene(extra_bar=False)
+        self.detector._preview_sample = (self.detector._preview_map, 10., frame, (), (self.other,))
+        with patch.object(self.detector, "_other_player", return_value=False):
+            self.assertEqual(self.preview(frame), ())
+            self.assertEqual(self.preview(frame, world_confirmed=(self.other,), world_dying=None), ())
+            self.assertEqual(self.preview(frame, world_confirmed=(self.other,), world_dying=(self.other,)), ())
+            self.assertEqual(self.preview(frame, world_confirmed=(self.primary,), world_dying=()), ())
+            self.assertEqual(self.preview(frame, at=10.26, world_confirmed=(self.other,), world_dying=()), ())
+        self.assertEqual(self.preview(
+            frame, world_confirmed=(self.other,), world_dying=(), player_candidates=(self.other[1:5],)), ())
 
     def test_health_guides_roi_returns_frame_coordinates(self):
         self.assertEqual(monster_health_bar_centers(scene(), (340, 70, 420, 130)), ((372, 106),))

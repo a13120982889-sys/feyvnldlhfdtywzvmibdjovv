@@ -5920,6 +5920,7 @@ class AutoBot:
             dying = packet.get("dying_mobs", ())
             group_live = sum(self._group_live_target(mob, dying) for mob in packet.get("live_mobs", ()))
         stationary_blocker = getattr(diagnostic, "stationary_blocker", "")
+        jitter_mode = (getattr(diagnostic, "stationarity_trace", None) or {}).get("jitter_mode")
         if vision.get("map_id") == "010004134":
             diagnostic_kind = None
             if group_owner == "world" and group_live == 0:
@@ -5936,7 +5937,9 @@ class AutoBot:
                 f"world_blocker={getattr(diagnostic, 'world_blocker', '') or '-'} "
                 f"minimap_delta_px={minimap_delta_text} projection_delta_px={projection_delta_text} "
                 f"stationary_jitter={int(getattr(diagnostic, 'stationary_jitter', False))} "
-                f"role_group_owner={group_owner} role_group_live={group_live}")
+                f"jitter_mode={jitter_mode or '-'} "
+                f"role_group_owner={group_owner} role_group_live={group_live} "
+                f"role_group_held={packet.get('continuity_count', 0) if packet is not None else 0}")
 
     def _log_group_diagnostic(self, kind, vision, player, diagnostic, packet):
         """Write a compact snapshot for the two problematic Tomb I transitions."""
@@ -6923,6 +6926,14 @@ class AutoBot:
         # 空检要发生在 S 之后，决策时也必须仍处于施法白光的短暂窗口内。
         return last_cast is not None and 0 <= wall_now - stamp <= time.monotonic() - last_cast <= .18
 
+    def _world_group_continues(self, state, packet, wall_now, min_targets):
+        reference = packet.get("continuity_ts")
+        return (packet.get("owner_state") == "world" and state.armed and state.targets
+                and packet.get("dying_supported", False) and not packet.get("dying_mobs")
+                and packet.get("continuity_count", 0) >= max(2, min_targets)
+                and reference is not None and reference < packet["capture_ts"]
+                and 0 <= wall_now - reference <= .18)
+
     def _record_symmetric_keyframe(self, state, packet, wall_now, min_targets):
         seq, stamp = packet.get("capture_sequence"), packet["capture_ts"]
         if (packet["scope"] != state.scope or not 0 <= wall_now - stamp <= .25 or stamp <= state.stamp
@@ -6967,8 +6978,9 @@ class AutoBot:
                 state.last_live_at, state.empty = stamp, 0
             else:
                 state.empty += 1
-                if (live or state.empty >= 2 or state.empty_grace_used or not packet.get("dying_supported", False)
-                        or not self._within_symmetric_empty_grace(stamp, wall_now)):
+                if ((live or state.empty >= 2 or state.empty_grace_used or not packet.get("dying_supported", False)
+                         or not self._within_symmetric_empty_grace(stamp, wall_now))
+                        and (live or not self._world_group_continues(state, packet, wall_now, min_targets))):
                     state.armed, state.targets = False, ()
 
     def _observe_symmetric_targets(self, player, vision, wall_now, min_targets):
@@ -7065,6 +7077,9 @@ class AutoBot:
             state.armed = False
             return None
         if not state.matched:
+            # A reference can retain an already tracked group, but cannot authorize a cast.
+            if not state.live and self._world_group_continues(state, packet, wall_now, min_targets):
+                return None
             if (state.empty == 1 and not state.empty_grace_used and not packet.get("dying_mobs")
                     and self._within_symmetric_empty_grace(state.stamp, wall_now)):
                 return state.targets, 0, fresh_vote, "empty_flash"
@@ -7178,7 +7193,9 @@ class AutoBot:
                 recovery = trace.get("recoveries", {}).get("group_preview", {})
                 boxes = recovery.get("boxes", ())
                 recovered_live = sum(mob[1:5] in boxes for mob in self._symmetric_evidence.live)
-                detail += f" world_recovered={recovered_live}"
+                rematch = trace.get("recoveries", {}).get("confirmed_rematch", {}).get("boxes", ())
+                rematched_live = sum(mob[1:5] in rematch for mob in self._symmetric_evidence.live)
+                detail += f" world_recovered={recovered_live} world_rematched={rematched_live}"
             if evidence == "world_estimate" or lost_fallback:
                 diagnostic = (self._vision or {}).get("role_estimate_diagnostic")
                 if getattr(diagnostic, "stationary_jitter", False):
@@ -15543,10 +15560,13 @@ class App:
         _extra += ["--use-gpu", "1" if _gpu else "0"]
         # ★★★ 2026-10-14（用户要求：加防逆向，挡爱好者即可）：
         #   启动令牌 —— 只有本程序算得出，别人直接跑 --lie-runner 会被拒。
+        _runner_key = os.environ.get("HALCYON_LIE_RUNNER_KEY", "").encode("utf-8")
         try:
+            if not _runner_key:
+                raise ValueError("Missing optional runner key")
             import hmac as _hmac, hashlib as _hl
             _ts = int(time.time())
-            _tok = _hmac.new(b"MapleVision-LiePass-2026-v1", str(_ts).encode(),
+            _tok = _hmac.new(_runner_key, str(_ts).encode(),
                              _hl.sha256).hexdigest()
             _extra += ["--ts", str(_ts), "--token", _tok]
         except Exception:
@@ -15562,7 +15582,7 @@ class App:
                 _mc_lr = _import_model_crypt()
                 if _mc_lr.enforce_server_key() and _mc_lr.has_license_key():
                     _mktok = _mc_lr.wrap_key_for_child(
-                        None, b"MapleVision-LiePass-2026-v1", _ts)
+                        None, _runner_key, _ts)
                     if _mktok:
                         _extra += ["--mk", _mktok]
         except Exception:

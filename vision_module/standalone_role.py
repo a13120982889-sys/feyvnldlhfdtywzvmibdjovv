@@ -81,6 +81,8 @@ _OCCLUSION_SECONDS = .20
 STATIONARY_WORLD_ESTIMATE_MAX_AGE = .55
 LOST_STATIONARY_S_MAX_AGE = 1.0
 _COMBAT_JITTER_MINIMAP_PX = 1.5
+_COMBAT_SETTLED_WINDOW = .16
+_COMBAT_SETTLED_SPREAD_PX = .125
 _LOST_STATIONARY_MAX_SCREEN_SHIFT = 16.
 _SUBWAY_WRAITH_MAP = "010003068"
 
@@ -142,7 +144,7 @@ class StandaloneRoleTracker:
 
     def _clear_position(self):
         self.last_box = self.motion_reference = None
-        self._stationary_world_anchor = None
+        self._stationary_world_anchor = self._settling_world_anchor = None
         self.last_named = self.last_lock = self.last_facing_at = float("-inf")
         self.last_facing = ""
 
@@ -259,7 +261,7 @@ class StandaloneRoleTracker:
         return tuple((current - origin) / step for current, origin, step in zip(world, reference, steps))
 
     def _combat_jitter_projection(self, context, prior, now, native_stamp, trace):
-        anchor = self._stationary_world_anchor
+        anchor = self._stationary_world_anchor or self._settling_world_anchor
         if anchor is None:
             trace["jitter_reject_reason"] = "anchor_missing"
             return None
@@ -290,30 +292,53 @@ class StandaloneRoleTracker:
         if any(offset is None for offset in offsets):
             trace["jitter_reject_reason"] = "minimap_scale_invalid"
             return None
+        if not all(abs(value) <= _COMBAT_JITTER_MINIMAP_PX for offset in offsets for value in offset):
+            trace["jitter_reject_reason"] = "minimap_excursion"
+            return None
+        needs_settle = self._settling_world_anchor is not None
         for axis in zip(*offsets):
-            excursion = max(abs(value) for value in axis)
-            if not excursion <= _COMBAT_JITTER_MINIMAP_PX:
-                trace["jitter_reject_reason"] = "minimap_excursion"
-                return None
-            if excursion <= .5:
+            if max(abs(value) for value in axis) <= .5:
                 continue
             travel = sum(abs(right - left) for left, right in zip(axis, axis[1:]))
             net = abs(axis[-1] - axis[0])
             if net >= .5 and net >= .85 * travel:
                 trace["jitter_reject_reason"] = "minimap_monotonic_motion"
-                return None
-            if not any(abs(value) <= .5 and native_stamp - stamp <= .12
-                       for (stamp, _), value in zip(history, axis)):
+                needs_settle = True
+            elif not any(abs(value) <= .5 and native_stamp - stamp <= .12
+                         for (stamp, _), value in zip(history, axis)):
                 trace["jitter_reject_reason"] = "minimap_no_recent_return"
-                return None
+                needs_settle = True
 
         camera = prior.get("camera_world")
         if anchor_camera is None or camera is None:
             trace["jitter_reject_reason"] = "camera_missing"
             return None
         scale = PlayerCameraPrior._scale(context)
-        return tuple(foot + (origin - current) * scale
-                     for foot, origin, current in zip(self.motion_reference[1], anchor_camera, camera))
+        feet = self.motion_reference[1]
+        point = tuple(foot + (origin - current) * scale
+                      for foot, origin, current in zip(feet, anchor_camera, camera))
+        if not needs_settle:
+            return point
+
+        # A stopped sideways nudge must stay on the original floor. Project the
+        # new measured position, while keeping the original confirmation limit.
+        if max(abs(y) for _, y in offsets) > _COMBAT_SETTLED_SPREAD_PX:
+            return None
+        point = tuple(value + (current - original) * scale
+                      for value, current, original in zip(point, context["world"], reference))
+        if not math.dist(point, feet) <= _LOST_STATIONARY_MAX_SCREEN_SHIFT:
+            trace["jitter_reject_reason"] = "jitter_projection_drift"
+            return None
+
+        start = max((index for index, (stamp, _) in enumerate(history)
+                     if native_stamp - stamp >= _COMBAT_SETTLED_WINDOW), default=0)
+        recent = offsets[start:]
+        if (len(recent) >= 3
+                and all(max(axis) - min(axis) <= _COMBAT_SETTLED_SPREAD_PX for axis in zip(*recent))):
+            trace["jitter_mode"] = "settled_nudge"
+            return point
+        trace["jitter_mode"] = "awaiting_settle"
+        return None
 
     def _lost_stationary_owner(self, context, now, point, age, anchor_age, *, stationary_jitter=False):
         anchor = self._stationary_world_anchor
@@ -354,7 +379,7 @@ class StandaloneRoleTracker:
         elif not PlayerCameraPrior.fresh(context, native_stamp):
             world_blocker = "minimap_world_stale_or_invalid"
 
-        anchor = self._stationary_world_anchor
+        anchor = self._stationary_world_anchor or self._settling_world_anchor
         if not world_blocker and anchor is not None and anchor[0] == (context["map_id"], context.get("world_basis")):
             minimap_delta = self._minimap_pixel_offset(context["world"], anchor[1], context.get("steps", (1., 1.)))
 
@@ -362,7 +387,7 @@ class StandaloneRoleTracker:
         history = prior.get("recent_raw_world") or ()
         trace = dict(
             raw_projected_feet=raw_point, applied_projected_feet=None, jitter_projected_feet=None,
-            jitter_projection_delta_px=None, jitter_reject_reason="not_attempted",
+            jitter_projection_delta_px=None, jitter_reject_reason="not_attempted", jitter_mode=None,
             confirmed_feet=self.motion_reference[1] if self.motion_reference is not None else None,
             confirmed_bbox=self.last_box, stationary_axes=prior.get("stationary"),
             stationary_age_s=prior.get("stationary_age_s"), yellow_moving_axes=prior.get("yellow_moving"),
@@ -383,7 +408,7 @@ class StandaloneRoleTracker:
         if self.motion_reference is None:
             return estimate("visual_anchor_missing")
         if not 0 < age <= max(max_age, LOST_STATIONARY_S_MAX_AGE):
-            self._stationary_world_anchor = None
+            self._stationary_world_anchor = self._settling_world_anchor = None
             if not age > 0:
                 return estimate("invalid_lock_age")
             return estimate("short_window_expired" if stationary_blocker else "world_window_expired")
@@ -410,7 +435,7 @@ class StandaloneRoleTracker:
                 stationary_blocker = "world_observation_not_current"
             elif context.get("horizontal_moving") is not False:
                 stationary_blocker = "horizontal_motion_unverified"
-            elif prior.get("yellow_moving") != (False, False):
+            elif prior.get("yellow_moving") != (False, False) or self._settling_world_anchor is not None:
                 stationary_blocker = "minimap_motion_unverified"
             elif prior.get("stationary") != (True, True):
                 stationary_blocker = "stationarity_unverified"
@@ -426,6 +451,8 @@ class StandaloneRoleTracker:
         if not world_blocker and stationary_blocker in ("", "minimap_motion_unverified", "stationarity_unverified"):
             jitter_projection = self._combat_jitter_projection(context, prior, now, native_stamp, trace)
             trace["jitter_projected_feet"] = jitter_projection
+            if trace["jitter_mode"] == "awaiting_settle":
+                stationary_blocker = stationary_blocker or "minimap_motion_unverified"
             if in_frame(jitter_projection):
                 jitter_delta = math.dist(jitter_projection, measured_feet)
                 trace["jitter_projection_delta_px"] = jitter_delta
@@ -434,6 +461,8 @@ class StandaloneRoleTracker:
                     stationary_blocker = ""
                     stationary_jitter = True
                     trace["jitter_reject_reason"] = None
+                    if trace["jitter_mode"] == "settled_nudge":
+                        self._stationary_world_anchor = anchor
                 else:
                     trace["jitter_reject_reason"] = "jitter_projection_drift"
             elif jitter_projection is not None:
@@ -450,6 +479,13 @@ class StandaloneRoleTracker:
                 trace["applied_projected_feet"] = tuple(point)
         else:
             self._stationary_world_anchor = None
+        # Retain the original reference while checking a small nudge. Pending
+        # positions never qualify as lost-stationary attack evidence.
+        if trace["jitter_mode"] == "awaiting_settle" and not world_blocker:
+            basis, reference, _, anchor_camera = anchor
+            self._settling_world_anchor = basis, reference, now, anchor_camera
+        else:
+            self._settling_world_anchor = None
         if not age <= max_age:
             return estimate("short_window_expired" if max_age == _OCCLUSION_SECONDS else "world_window_expired",
                             lost_stationary_owner=lost_owner)
@@ -486,6 +522,7 @@ class StandaloneRoleTracker:
             self.last_capture = float("-inf")
             self._clear_position()
         if now <= self.last_capture:
+            self._settling_world_anchor = None
             return RoleObservation(calibrated=profile is not None, identity=Path(profile).name if profile else None,
                                    estimate_diagnostic=RoleEstimateDiagnostic("capture_not_new"))
         self.last_capture = now
@@ -495,7 +532,7 @@ class StandaloneRoleTracker:
         switching = owner and self.samples and self.samples[-1][2].name != owner and len(self.samples) >= 2
         geometry = self.geometry.get(map_id) if self.geometry is not None else None
         if profile is None or switching:
-            self._stationary_world_anchor = None
+            self._stationary_world_anchor = self._settling_world_anchor = None
             return RoleObservation(calibration_message="正在自动识别新角色" if switching else "等待清晰的本人名牌",
                                    estimate_diagnostic=RoleEstimateDiagnostic("calibration_unavailable"))
         locator = self._locator(profile, map_id, geometry)
@@ -535,7 +572,7 @@ class StandaloneRoleTracker:
         self.last_lock = now
         feet = tuple(feet)
         self.motion_reference = frame, feet
-        self._stationary_world_anchor = None
+        self._stationary_world_anchor = self._settling_world_anchor = None
         context = packet.get("world_context") or {}
         native_stamp = now + self.clock_offset
         if (direction == 0 and context.get("map_id") and context.get("frame_at") == native_stamp

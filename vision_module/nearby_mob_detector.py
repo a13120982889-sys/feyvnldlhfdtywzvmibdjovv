@@ -22,10 +22,14 @@ else:
 
 
 PERION_MAPS = frozenset(("010004010", "010004040"))
+TOMB_I = "010004134"
 TOMB_III = "010004136"
 _PREVIEW_INTERVAL = .30
 _GROUP_PREVIEW_WAIT = .075
 _GROUP_PREVIEW_RETRY = .14
+_WORLD_GROUP_CONFIDENCE = .75
+_WORLD_GROUP_ANCHOR_IOU = .65
+_WORLD_GROUP_SAMPLE_AGE = .25
 
 # CW client spawn roster for the excavation and Forgotten Hollow hunting maps.
 _REGIONAL_MONSTERS = {
@@ -260,6 +264,7 @@ class NearbyMobDetector:
         self._preview_failed = False
         self._group_specialist_failed = False
         self.group_review_pending = False
+        self.group_preview_status = "unavailable"
         self._tomb_marks = ()
         self._tomb_sample = None
         self.tomb_hops = ()
@@ -734,16 +739,34 @@ class NearbyMobDetector:
         if self._preview_pending_epoch is self._preview_epoch and result[0] == scope:
             self._preview_sample = result
 
-    def _preview_current_skeletons(self, frame, primary, player, player_candidates, group_model, now):
+    @staticmethod
+    def _world_group_anchor(mob, confirmed, dying):
+        score, x, y, w, h = mob[:5]
+        if (not confirmed or dying is None or not math.isfinite(score)
+                or score < _WORLD_GROUP_CONFIDENCE or min(w, h) < 18):
+            return None
+        for _, dx, dy, dw, dh in dying:
+            if (abs(x + w / 2 - dx - dw / 2) <= max(w, dw) / 2
+                    and abs(y + h / 2 - dy - dh / 2) <= max(h, dh) / 2):
+                return None
+        rect = mob[1:5]
+        anchor = max((tuple(known[1:5]) for known in confirmed), key=lambda known: _iou(rect, known))
+        return anchor if _iou(rect, anchor) >= _WORLD_GROUP_ANCHOR_IOU else None
+
+    def _preview_current_skeletons(self, frame, primary, player, player_candidates, group_model, now,
+                                  *, world_confirmed=(), world_dying=None):
         sample = self._preview_sample
         if sample is None or not 0 <= now - sample[1] <= .48:
             return ()
-        _, _, original, boxes = sample
+        _, _, original, boxes = sample[:4]
+        tracked = [(mob, False) for mob in boxes]
+        if world_confirmed and len(sample) > 4 and now - sample[1] <= _WORLD_GROUP_SAMPLE_AGE:
+            tracked.extend((mob, True) for mob in sample[4])
         current = []
         used_bars = []
         if group_model:
             used_bars = [bar for known in primary if (bar := monster_health_bar_for_box(frame, known[1:5])) is not None]
-        for mob in boxes:
+        for mob, barless in tracked:
             anchor = mob[1:5]
             match = self._match(frame, anchor, original, anchor, mob)
             if (match is None
@@ -751,17 +774,25 @@ class NearbyMobDetector:
                     or (player is not None and self._other_player(match, player, player_candidates, primary))):
                 continue
             bar = monster_health_bar_for_box(frame, match[1:5])
-            if bar is None or (group_model and any(self._same_health_bar(bar, used) for used in used_bars)):
+            if barless:
+                confirmed = self._world_group_anchor(match, world_confirmed, world_dying)
+                if confirmed is None or any(_iou(confirmed, known[1:5]) >= _WORLD_GROUP_ANCHOR_IOU
+                                            for known in (*primary, *current)):
+                    continue
+            elif bar is None:
                 continue
-            current.append(match)
-            if group_model:
+            if group_model and bar is not None:
+                if any(self._same_health_bar(bar, used) for used in used_bars):
+                    continue
                 used_bars.append(bar)
+            current.append(match)
         return tuple(current)
 
     def preview_skeletons(self, frame, map_id, primary=(), *, player=None, player_candidates=(),
-                          for_group=False, group_attack_box=None):
-        """Return distinct dogs with current pixel alignment and visible monster health bars."""
+                          for_group=False, group_attack_box=None, world_confirmed=(), world_dying=None):
+        """Return current dog boxes, with a separate short recheck for proven world targets."""
         self.group_review_pending = False
+        self.group_preview_status = "unavailable"
         if self._closed or self._preview_failed or map_id not in _TOMB_DOG_MAPS:
             return ()
         group_model = for_group and self._tomb_group_model_path is not None
@@ -776,46 +807,69 @@ class NearbyMobDetector:
             self._preview_epoch = object()
             self._preview_next_at = self._group_preview_next_at = 0.0
 
+        group_bounds = group_model and player is not None and group_attack_box is not None
+        bounds = attack_box_bounds(player, *group_attack_box) if group_bounds else None
+        world_options = {}
+        if map_id == TOMB_I and bounds is not None and world_dying is not None:
+            confirmed = tuple(mob for mob in world_confirmed if self._in_group_box(mob, bounds))
+            if confirmed:
+                world_options = dict(world_confirmed=confirmed, world_dying=tuple(world_dying))
+
         self._poll_skeleton_preview(scope)
         if self._preview_failed:
             return ()
-        current = self._preview_current_skeletons(frame, primary, player, player_candidates, group_model, now)
-        bounds = None
-        if group_model and player is not None and group_attack_box is not None:
-            bounds = attack_box_bounds(player, *group_attack_box)
+        current = self._preview_current_skeletons(
+            frame, primary, player, player_candidates, group_model, now, **world_options)
+        self.group_preview_status = "current_candidate" if current else "no_current_candidate"
+        if bounds is not None:
             if sum(self._in_group_box(mob, bounds) for mob in (*primary, *current)) >= 2:
                 return current
             self.group_review_pending = self._group_guide_pair(frame, bounds)
         if self._preview_pending is not None:
+            if not current:
+                self.group_preview_status = "inference_pending"
             return current
 
-        priority = self.group_review_pending and now >= self._group_preview_next_at
+        priority = (self.group_review_pending or bool(world_options)) and now >= self._group_preview_next_at
         if not priority and now < self._preview_next_at:
+            if not current and self._preview_sample is None:
+                self.group_preview_status = "waiting_for_retry"
             return current
         if self._preview_executor is None:
             self._preview_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="TombPreview")
         detect = self._run_tomb_group if group_model else self._run_skeleton_preview
         if priority and self.skeleton_model_path is not None and not self._group_specialist_failed:
             detect = partial(self._run_priority_tomb_group, bounds=bounds, player=player,
-                             player_candidates=tuple(player_candidates), primary=tuple(primary))
+                             player_candidates=tuple(player_candidates), primary=tuple(primary), **world_options)
+        elif world_options:
+            detect = partial(detect, **world_options)
         self._preview_pending_epoch = self._preview_epoch
         self._preview_pending = self._preview_executor.submit(detect, scope, now, frame)
         self._preview_next_at = now + _PREVIEW_INTERVAL
+        if not current:
+            self.group_preview_status = "inference_queued"
 
         if priority:
             self._group_preview_next_at = now + _GROUP_PREVIEW_RETRY
+            # The estimated-owner path borrows the asynchronous job, without delaying the frame.
+            if world_options:
+                return current
             self._poll_skeleton_preview(scope, timeout=_GROUP_PREVIEW_WAIT)
             if self._preview_pending is not None:
+                if not current:
+                    self.group_preview_status = "priority_timeout"
                 return current
             self.group_review_pending = False
             if self._preview_failed:
+                self.group_preview_status = "unavailable"
                 return ()
-            return self._preview_current_skeletons(
+            current = self._preview_current_skeletons(
                 frame, primary, player, player_candidates, group_model, time.monotonic())
+            self.group_preview_status = "current_candidate" if current else "no_current_candidate"
         return current
 
-    def _run_tomb_group(self, scope, started, frame):
-        if not monster_health_bar_centers(frame):
+    def _run_tomb_group(self, scope, started, frame, *, world_confirmed=(), world_dying=None):
+        if not world_confirmed and not monster_health_bar_centers(frame):
             return scope, started, frame, ()
         detector = self._tomb_group_detector
         if detector is None:
@@ -825,26 +879,35 @@ class NearbyMobDetector:
             self._tomb_group_detector = detector
         roster = _TOMB_DOGS.intersection(_REGIONAL_MONSTERS[scope[0]])
         labels = {label for label in detector.monster_ids if regional_visual_family(detector.names[label]) in roster}
-        boxes, used_bars = [], []
+        boxes, used_bars, barless = [], [], []
+        used_anchors = set()
         detections = detector._onnx_forward(frame, reject_dying_overlap=True)
         for label, score, x1, y1, x2, y2 in sorted(detections, key=lambda item: item[1], reverse=True):
             if label not in labels:
                 continue
             rect = int(x1), int(y1), int(x2 - x1), int(y2 - y1)
             bar = monster_health_bar_for_box(frame, rect) if rect[2] >= 14 and rect[3] >= 18 else None
-            if (bar is not None and not any(self._same_health_bar(bar, used) for used in used_bars)
+            if bar is None:
+                mob = (score, *rect)
+                anchor = self._world_group_anchor(mob, world_confirmed, world_dying)
+                if anchor is not None and anchor not in used_anchors:
+                    barless.append(mob)
+                    used_anchors.add(anchor)
+            elif (not any(self._same_health_bar(bar, used) for used in used_bars)
                     and not any(_iou(rect, mob[1:5]) >= .5 for mob in boxes)):
                 boxes.append((score, *rect))
                 used_bars.append(bar)
-        return scope, started, frame, tuple(boxes)
+        return scope, started, frame, tuple(boxes), tuple(barless)
 
-    def _run_priority_tomb_group(self, scope, started, frame, *, bounds, player, player_candidates, primary):
+    def _run_priority_tomb_group(self, scope, started, frame, *, bounds, player, player_candidates, primary,
+                                 world_confirmed=(), world_dying=None):
         left, top, right, bottom = bounds
         height, width = frame.shape[:2]
         crop_width = min(width, max(640, right - left + 64))
         crop_height = min(height, max(round(crop_width * .67), bottom - top + 100))
         x = max(0, min(width - crop_width, (left + right) // 2 - crop_width // 2))
         y = max(0, min(height - crop_height, (top + bottom) // 2 - crop_height // 2))
+        world_options = dict(world_confirmed=world_confirmed, world_dying=world_dying) if world_confirmed else {}
         try:
             detector = self._skeleton_preview_model()
             roster = _TOMB_DOGS.intersection(_REGIONAL_MONSTERS[scope[0]])
@@ -854,9 +917,10 @@ class NearbyMobDetector:
         except Exception as error:
             self._group_specialist_failed = True
             self.log(f"古墓群攻近景补检失败：{error}")
-            return self._run_tomb_group(scope, started, frame)
+            return self._run_tomb_group(scope, started, frame, **world_options)
 
-        boxes, used_bars = [], []
+        boxes, used_bars, barless = [], [], []
+        used_anchors = set()
         for label, score, l, t, r, b in sorted(raw, key=lambda item: item[1], reverse=True):
             if label not in labels or score < .65:
                 continue
@@ -864,15 +928,23 @@ class NearbyMobDetector:
             mob = (score, *rect)
             if (min(rect[2:]) < 18 or not self._in_group_box(mob, bounds)
                     or self._other_player(mob, player, player_candidates, primary)
-                    or any(_iou(rect, other[1:5]) >= .5 for other in boxes)):
+                    or any(_iou(rect, other[1:5]) >= .5 for other in (*boxes, *barless))):
                 continue
             bar = monster_health_bar_for_box(frame, rect)
-            if bar is not None and not any(self._same_health_bar(bar, used) for used in used_bars):
+            if bar is None:
+                anchor = self._world_group_anchor(mob, world_confirmed, world_dying)
+                if anchor is not None and anchor not in used_anchors:
+                    barless.append(mob)
+                    used_anchors.add(anchor)
+            elif not any(self._same_health_bar(bar, used) for used in used_bars):
                 boxes.append(mob)
                 used_bars.append(bar)
-        if len(boxes) >= 2:
-            return scope, started, frame, tuple(boxes)
-        return self._run_tomb_group(scope, started, frame)
+        if len(boxes) + len(barless) >= 2:
+            return scope, started, frame, tuple(boxes), tuple(barless)
+        fallback = self._run_tomb_group(scope, started, frame, **world_options)
+        if world_options and (boxes or barless):
+            return scope, started, frame, (*boxes, *fallback[3]), (*barless, *fallback[4])
+        return fallback
 
     def _skeleton_preview_model(self):
         if self._preview_detector is None:

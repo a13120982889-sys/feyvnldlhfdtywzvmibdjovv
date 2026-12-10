@@ -1,3 +1,4 @@
+from dataclasses import replace
 from threading import Lock
 from types import SimpleNamespace
 from unittest import TestCase
@@ -211,6 +212,60 @@ class GroupObservationTests(TestCase):
                 self.assertEqual(detector.preview_skeletons.call_count, expected_calls)
                 self.assertEqual(packet["owner_state"], expected_owner)
                 self.assertEqual(packet["live_mobs"], ())
+
+    def test_confirmed_tomb_hints_need_current_pixel_proof_and_current_death_observation(self):
+        owner = (240, 100, 40, 46)
+        source_frame = np.zeros((320, 640, 3), dtype=np.uint8)
+        rng = np.random.default_rng(4134)
+        monsters = ((.81, 168, 104, 32, 42), (.76, 318, 102, 37, 43))
+        for _, x, y, width, height in monsters:
+            source_frame[y:y + height, x:x + width] = rng.integers(10, 220, (height, width, 3), dtype=np.uint8)
+        current_frame = source_frame.copy()
+        current_frame[92:104, 150:205] = 255  # Occluded health bar, unchanged visible sprite.
+        zero_frame = np.zeros_like(source_frame)
+        partial_frame = zero_frame.copy()
+        partial_frame[104:146, 168:200] = source_frame[104:146, 168:200]
+        previous = FrameSample(source_frame, 11, 4, 41.91, 14.91, 14.91)
+        scope = (1, 2, 4, 0)
+        detector = Mock()
+        detector.preview_skeletons.return_value = ()
+        panel = VisionPanel.__new__(VisionPanel)
+        panel.cfg = {}
+        panel.attack_range_px, panel.attack_box_h = 140, 84
+        panel.yolo = SimpleNamespace(dying_detections=(), supports_dying_observation=True, player_candidates=())
+        panel._nearby_mob = detector
+        panel._stationary_symmetric_combat_lease = (14.90, 15.25)
+        confirmed = panel._make_group_observation(
+            scope, "010004134", previous, PlayerState(bbox=owner, locked=True), monsters, None, ())
+        state = PlayerState(locked=True, predicted=True, last_confirmed_bbox=owner,
+                            predicted_feet=(260, 146), prediction_source="world", world_prediction_age_s=.09,
+                            estimate_diagnostic=RoleEstimateDiagnostic("world", minimap_delta_px=(1., .2)))
+        cases = (
+            ("matching pixels", current_frame, state, scope, 15.03, (), True, 2, monsters),
+            ("completely hidden", zero_frame, state, scope, 15.03, (), True, 2, ()),
+            ("one visible sprite", partial_frame, state, scope, 15.03, (), True, 2, ()),
+            ("different capture scope", current_frame, state, (1, 2, 4, 1), 15.03, (), True, 0, ()),
+            ("expired reference", current_frame, state, scope, 15.11, (), True, 0, ()),
+            ("missing death observation", current_frame, state, scope, 15.03, (), False, 0, ()),
+            ("death observed", current_frame, state, scope, 15.03, (monsters[0],), True, 0, ()),
+            ("new position", current_frame, replace(state, predicted_feet=(260, 154)), scope, 15.03, (), True, 0, ()),
+            ("yellow drift", current_frame, replace(
+                state, estimate_diagnostic=RoleEstimateDiagnostic("world", minimap_delta_px=(2., 0.))),
+             scope, 15.03, (), True, 0, ()),
+        )
+        for name, pixels, role, current_scope, now, dying, supported, hints, expected in cases:
+            with self.subTest(name=name), patch("vision_module.vision_panel.time.monotonic", return_value=now):
+                detector.reset_mock()
+                panel.yolo.dying_detections = dying
+                panel.yolo.supports_dying_observation = supported
+                sample = FrameSample(pixels, 12, 4, 42., 15., 15.)
+                packet = panel._make_group_observation(
+                    current_scope, "010004134", sample, role, (), None, (), recover_world_group=True,
+                    confirmed_reference=(confirmed, source_frame))
+                self.assertEqual(detector.preview_skeletons.call_args.kwargs.get("world_confirmed", ()),
+                                 monsters if hints else ())
+                self.assertEqual(packet["continuity_count"], hints)
+                self.assertEqual(packet["live_mobs"], expected)
 
     def test_world_group_trace_compares_current_candidates_and_names_dropping_stage(self):
         sample = FrameSample(np.zeros((320, 640, 3), dtype=np.uint8), 12, 4, 42., 15., 15.)

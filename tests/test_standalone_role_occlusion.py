@@ -192,6 +192,61 @@ class StandaloneRoleOcclusionTests(TestCase):
                 self.assertEqual(result.lost_stationary_owner[0], BODY)
                 self.assertAlmostEqual(result.lost_stationary_owner[1], stamp - 10.)
 
+    def test_combat_nudge_waits_for_settled_samples_then_keeps_both_age_limits(self):
+        self._configure_combat_jitter()
+        history = [(9.82, 0., 0.), (9.88, 0., 0.), (9.94, 0., 0.), (10., 0., 0.)]
+        for index in range(1, 18):
+            stamp = 10. + index * .06
+            history.append((stamp, min(index * .15, .75), 0.))
+            recent = [row for row in history if 0 <= stamp - row[0] <= .25]
+            if index == 4:
+                # The older per-axis gate can call a small nudge stationary
+                # before the latest measured trajectory has actually settled.
+                self.world_prior.update(stationary=(True, True), yellow_moving=(False, False))
+            result = self._jitter_observation(stamp, recent)
+            trace = result.estimate_diagnostic.stationarity_trace
+            if 4 <= index <= 7:
+                self.assertEqual(trace["jitter_mode"], "awaiting_settle")
+                self.assertIsNone(result.world_prediction_age_s)
+                self.assertIsNone(result.lost_stationary_owner)
+            elif 8 <= index <= 9:
+                self.assertEqual(trace["jitter_mode"], "settled_nudge")
+                self.assertEqual(result.predicted_feet, (184., 139.))
+                self.assertAlmostEqual(result.world_prediction_age_s, index * .06)
+                self.assertTrue(result.extended_world_estimate)
+            elif 10 <= index <= 16:
+                self.assertIsNone(result.last_bbox)
+                self.assertEqual(result.estimate_diagnostic.reason, "world_window_expired")
+                owner_box, owner_age = result.lost_stationary_owner
+                self.assertEqual(owner_box, (162, 75, 44, 64))
+                self.assertAlmostEqual(owner_age, index * .06)
+            elif index == 17:
+                self.assertIsNone(result.lost_stationary_owner)
+
+    def test_pending_combat_nudge_never_turns_into_a_proof_after_interruption(self):
+        cases = (
+            ("still moving", .15, 0., 28., {}, 10.48),
+            ("different height", 0., .35, 28., {}, 10.48),
+            ("outside horizontal envelope", .85, 0., 28., {}, 10.48),
+            ("screen displacement", 0., 0., 12., {}, 10.48),
+            ("input", 0., 0., 28., {"direction": 1}, 10.48),
+            ("combat ended", 0., 0., 28., {"combat": False}, 10.48),
+            ("stale anchor", 0., 0., 28., {}, 10.74),
+        )
+        for kind, extra_x, dy, camera_x, options, stamp in cases:
+            with self.subTest(kind=kind):
+                self._configure_combat_jitter()
+                offsets = [(10.03, 0., 0.), (10.09, .2, 0.), (10.15, .4, 0.), (10.24, .7, 0.)]
+                pending = self._jitter_observation(10.24, offsets)
+                self.assertEqual(pending.estimate_diagnostic.stationarity_trace["jitter_mode"],
+                                 "awaiting_settle")
+                recent = [(stamp - .22, .7, dy), (stamp - .16, .7, dy),
+                          (stamp - .08, .7, dy), (stamp, .7 + extra_x, dy)]
+                result = self._jitter_observation(stamp, recent, camera_x=camera_x, **options)
+                self.assertIsNone(result.world_prediction_age_s)
+                self.assertIsNone(result.lost_stationary_owner)
+                self.assertFalse(result.estimate_diagnostic.stationary_jitter)
+
     def test_combat_jitter_rejects_drift_stale_samples_and_invalid_projection(self):
         cases = (
             ("monotonic", (0., .4, .8, 1.2), {}, "minimap_motion_unverified"),

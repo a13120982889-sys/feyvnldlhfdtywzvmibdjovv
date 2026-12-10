@@ -1674,6 +1674,9 @@ class VisionPanel:
         player_reference = None
         player_seen_at = 0.0
         fairy_owner_calibration = FairyOwnerCalibration()
+        group_reference = None
+        group_preview_scope = None
+        group_preview_owner_at = float("-inf")
         while not self._worker_stop.is_set():
             t0=time.time()
             use_yolo = False
@@ -1817,12 +1820,22 @@ class VisionPanel:
                     group_hold_owner = None
                     group_trace = None
                     recover_world_group = False
+                    group_scope = ((id(source), id(context), sample.epoch, group_generation)
+                                   if group_attack and sample is not None else None)
                     runs_before = getattr(self.yolo, "inference_count", 0)
                     input_mode = str(self.cfg.get("yolo_input_mode", "fullframe") or "fullframe").lower()
                     full_frame = input_mode.startswith("full") or input_mode in ("frame", "整帧")
                     if use_yolo and cw_yolo and full_frame and not self.yolo.loaded:
                         self.yolo._ensure_loaded()
                     use_full_frame_candidates = use_yolo and full_frame and self.yolo.has_self
+                    preview_scope = ((group_scope, self.attack_range_px, self.attack_box_h)
+                                     if group_scope is not None and cw_yolo and use_full_frame_candidates
+                                     and context[0] == TOMB_I else None)
+                    if preview_scope != group_preview_scope:
+                        self._nearby_mob.reset()
+                        group_preview_scope = preview_scope
+                        group_preview_owner_at = float("-inf")
+                        group_reference = None
                     check_level = use_yolo and not group_attack and self.yolo.cfg.get("yolo_level_filter", True)
                     if use_full_frame_candidates:
                         now = time.monotonic()
@@ -1953,13 +1966,18 @@ class VisionPanel:
                                 if recent_tomb_player:
                                     held_tomb_preview = self._nearby_mob.merge_tomb_soldiers(
                                         group_hold_mobs, held_tomb_preview)
-                        if st is None or st.predicted:
-                            # Estimated owners never feed near-owner tracking. Retain the separate
-                            # group preview job only while this frame has usable world proof.
-                            if recover_world_group:
-                                self._nearby_mob.reset(preserve_preview=True)
-                            else:
-                                self._nearby_mob.reset()
+                        if preview_scope is not None and (recover_world_group or
+                                st is not None and st.locked and not st.predicted and st.bbox is not None):
+                            group_preview_owner_at = capture_mono
+                        if st is None or not st.locked or st.predicted:
+                            # A short proof gap can outlast a preview job. Retention alone does
+                            # not let an unproven frame use its result.
+                            keep_preview = (preview_scope is not None
+                                            and 0 <= capture_mono - group_preview_owner_at <= .20)
+                            if preview_scope is not None or st is None or st.predicted:
+                                self._nearby_mob.reset(preserve_preview=keep_preview)
+                            if preview_scope is not None and (st is None or not st.locked):
+                                group_reference = None
                     elif use_yolo:
                         st = self._track_nameplate_player(f, None, capture_mono)
                         if self._worker_stop.is_set():
@@ -2082,15 +2100,14 @@ class VisionPanel:
                     if mobs is not None:
                         classified = use_yolo and self.yolo.available and self.yolo.separates_pets
                         mobs = self._filter_monsters(st, mobs, classified_mobs=classified)
-                    group_scope = ((id(source), id(context), sample.epoch, group_generation)
-                                   if group_attack and sample is not None else None)
                     observation = None
                     observation_required = group_scope is not None and use_full_frame_candidates and cw_yolo
                     if observation_required and yolo_ran:
                         observation = VisionPanel._make_group_observation(
                             self, group_scope, context[0], sample, st, mobs,
                             group_hold_owner, group_hold_mobs, world_candidates=candidates,
-                            group_trace=group_trace, recover_world_group=recover_world_group)
+                            group_trace=group_trace, recover_world_group=recover_world_group,
+                            confirmed_reference=group_reference)
                     self._last_frame = f
                     # 每隔几帧用当前检测结果复核待确认目标。
                     attack = getattr(self, "_monster_attack", None)
@@ -2153,6 +2170,9 @@ class VisionPanel:
                         self._result_group_hold_mobs = group_hold_mobs
                         self._result_group_observation_required = observation_required
                         VisionPanel._publish_group_observation(self, group_scope, observation)
+                        if (preview_scope is not None and observation is not None
+                                and observation["owner_state"] == "confirmed"):
+                            group_reference = ((observation, f) if len(observation["live_mobs"]) >= 2 else None)
                         self._last_capture_ts = capture_ts
                         if getattr(self, "_yolo_hit", True):
                             self._last_mobs = list(mobs) if mobs else []
@@ -2255,8 +2275,49 @@ class VisionPanel:
         return (lease[0] <= captured <= now < lease[1] and elapsed <= .25
                 and owner[1] + elapsed <= STATIONARY_WORLD_ESTIMATE_MAX_AGE)
 
+    def _world_group_reference(self, scope, sample, state, owner_box, confirmed_reference):
+        if confirmed_reference is None:
+            return (), None
+        previous, previous_frame = confirmed_reference
+        delta = getattr(getattr(state, "estimate_diagnostic", None), "minimap_delta_px", None)
+        if (previous["scope"] != scope or previous["capture_sequence"] >= sample.sequence
+                or previous["owner_bbox"] != state.last_confirmed_bbox
+                or not previous["dying_supported"] or previous["dying_mobs"]
+                or previous_frame is sample.frame or delta is None or not math.hypot(*delta) <= 1.5
+                or not 0 < sample.captured_mono - previous["captured_mono"]
+                <= time.monotonic() - previous["captured_mono"] <= .18):
+            return (), None
+        x, y, w, h = owner_box
+        px, py, pw, ph = previous["owner_bbox"]
+        if abs(x + w / 2 - px - pw / 2) > 8 or abs(y + h - py - ph) > 4:
+            return (), None
+        bounds = attack_box_bounds(owner_box, self.attack_range_px, self.attack_box_h)
+        references = tuple(mob for mob in previous["live_mobs"] if _GroupCandidateTrace._center_in(mob[1:5], bounds))
+        return (references, previous_frame) if len(references) >= 2 else ((), None)
+
+    def _recheck_world_group(self, sample, owner_box, candidates, references, previous_frame):
+        bounds = attack_box_bounds(owner_box, self.attack_range_px, self.attack_box_h)
+        known = tuple(candidates)
+        current = []
+        for mob in references:
+            rect = mob[1:5]
+            if mob[0] < .55 or any(_iou4(rect, other[1:5]) >= .35 for other in (*known, *current)):
+                continue
+            x, y, width, height = rect
+            patch = previous_frame[y:y + height, x:x + width]
+            if patch.size == 0 or cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY).std() < 10:
+                continue
+            matched = NearbyMobDetector._match(sample.frame, rect, previous_frame, rect, mob)
+            if (matched is None or _iou4(matched[1:5], rect) < .65
+                    or not _GroupCandidateTrace._center_in(matched[1:5], bounds)
+                    or any(_iou4(matched[1:5], other[1:5]) >= .35 for other in (*known, *current))):
+                continue
+            current.append(matched)
+        return tuple(current)
+
     def _make_group_observation(self, scope, map_id, sample, state, current_mobs, held_owner, held_mobs, *,
-                                world_candidates=(), group_trace=None, recover_world_group=False):
+                                world_candidates=(), group_trace=None, recover_world_group=False,
+                                confirmed_reference=None):
         owner_box = getattr(state, "bbox", None)
         predicted = getattr(state, "predicted", False)
         locked = getattr(state, "locked", False)
@@ -2302,24 +2363,57 @@ class VisionPanel:
             candidates = VisionPanel._filter_monster_size(self, candidates)
             if group_trace is not None:
                 group_trace.stage("minimum_size", candidates)
+        dying = tuple(getattr(self.yolo, "dying_detections", ()))
+        dying_supported = bool(getattr(self.yolo, "supports_dying_observation", False))
+        confirmed_hints = ()
         if (recover_world_group and owner_state == "world" and map_id == TOMB_I
                 and self._world_group_recovery_allowed(state, sample)):
+            if dying_supported and not dying:
+                confirmed_hints, _ = VisionPanel._world_group_reference(
+                    self, scope, sample, state, owner_box, confirmed_reference)
             recovered = self._nearby_mob.preview_skeletons(
                 sample.frame, map_id, candidates, player=owner_box,
                 player_candidates=self.yolo.player_candidates, for_group=True,
                 group_attack_box=(self.attack_range_px, self.attack_box_h),
+                **({"world_confirmed": confirmed_hints, "world_dying": dying} if confirmed_hints else {}),
             )
             if group_trace is not None:
                 group_trace.recovery("group_preview", recovered)
-            if recovered and self._world_group_recovery_allowed(state, sample):
-                if group_trace is not None:
-                    group_trace.stage("world_group_preview", (*candidates, *recovered))
-                recovered = filter_tomb_scenery(sample.frame, recovered)
-                recovered = self._remove_group_avatar(sample.frame, owner_box, recovered)
-                recovered = VisionPanel._filter_monster_size(self, recovered)
-                candidates = filter_tomb_group_duplicates(sample.frame, (*candidates, *recovered))
-                if group_trace is not None:
-                    group_trace.stage("world_recovery_filtered", candidates)
+                detail = getattr(self._nearby_mob, "group_preview_status", None)
+                if isinstance(detail, (str, dict)):
+                    group_trace.recoveries["group_preview"]["detail"] = detail
+            if self._world_group_recovery_allowed(state, sample):
+                if confirmed_hints:
+                    confirmed_hints, previous_frame = VisionPanel._world_group_reference(
+                        self, scope, sample, state, owner_box, confirmed_reference)
+                    if not confirmed_hints:
+                        recovered = ()
+                if recovered:
+                    if group_trace is not None:
+                        group_trace.stage("world_group_preview", (*candidates, *recovered))
+                    recovered = filter_tomb_scenery(sample.frame, recovered)
+                    recovered = self._remove_group_avatar(sample.frame, owner_box, recovered)
+                    recovered = VisionPanel._filter_monster_size(self, recovered)
+                    candidates = filter_tomb_group_duplicates(sample.frame, (*candidates, *recovered))
+                    if group_trace is not None:
+                        group_trace.stage("world_recovery_filtered", candidates)
+                if confirmed_hints and len(candidates) < 2:
+                    rechecked = VisionPanel._recheck_world_group(
+                        self, sample, owner_box, candidates, confirmed_hints, previous_frame)
+                    if rechecked:
+                        rechecked = filter_tomb_scenery(sample.frame, rechecked)
+                        rechecked = self._remove_group_avatar(sample.frame, owner_box, rechecked)
+                        rechecked = VisionPanel._filter_monster_size(self, rechecked)
+                    if (rechecked and self._world_group_recovery_allowed(state, sample)
+                            and VisionPanel._world_group_reference(
+                                self, scope, sample, state, owner_box, confirmed_reference)[0]):
+                        checked_group = filter_tomb_group_duplicates(sample.frame, (*candidates, *rechecked))
+                        if len(checked_group) >= 2:
+                            candidates = checked_group
+                            if group_trace is not None:
+                                group_trace.recovery("confirmed_rematch", rechecked)
+            else:
+                confirmed_hints = ()
         live = []
         attack_bounds = None
         if owner_box is not None:
@@ -2339,8 +2433,9 @@ class VisionPanel:
             "player_status": player_status,
             "owner_state": owner_state, "owner_bbox": tuple(owner_box) if owner_box is not None else None,
             "owner_age_s": owner_age, "live_mobs": tuple(live), "live_count": len(live),
-            "dying_mobs": tuple(getattr(self.yolo, "dying_detections", ())),
-            "dying_supported": bool(getattr(self.yolo, "supports_dying_observation", False)),
+            "dying_mobs": dying, "dying_supported": dying_supported,
+            "continuity_count": len(confirmed_hints),
+            "continuity_ts": confirmed_reference[0]["capture_ts"] if confirmed_hints else None,
         }
         if group_trace is not None:
             reference = (owner_box if player_status == "confirmed" else
@@ -2353,6 +2448,7 @@ class VisionPanel:
                                  if projection is not None else None)
             packet["group_diagnostic"] = group_trace.finish(
                 owner_box, attack_bounds, reference, reference_bounds, projection, projection_bounds, live)
+            packet["group_diagnostic"]["continuity_count"] = len(confirmed_hints)
         return packet
 
     # ---------- YOLO 结果的空间过滤 ----------
