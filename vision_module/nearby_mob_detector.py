@@ -26,6 +26,7 @@ TOMB_I = "010004134"
 TOMB_III = "010004136"
 _PREVIEW_INTERVAL = .30
 _GROUP_PREVIEW_WAIT = .075
+_WORLD_GROUP_PREVIEW_WAIT = .008
 _GROUP_PREVIEW_RETRY = .14
 _WORLD_GROUP_CONFIDENCE = .75
 _WORLD_GROUP_ANCHOR_IOU = .65
@@ -825,47 +826,50 @@ class NearbyMobDetector:
             if sum(self._in_group_box(mob, bounds) for mob in (*primary, *current)) >= 2:
                 return current
             self.group_review_pending = self._group_guide_pair(frame, bounds)
+        wait = 0.
         if self._preview_pending is not None:
             if not current:
                 self.group_preview_status = "inference_pending"
-            return current
-
-        priority = (self.group_review_pending or bool(world_options)) and now >= self._group_preview_next_at
-        if not priority and now < self._preview_next_at:
-            if not current and self._preview_sample is None:
-                self.group_preview_status = "waiting_for_retry"
-            return current
-        if self._preview_executor is None:
-            self._preview_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="TombPreview")
-        detect = self._run_tomb_group if group_model else self._run_skeleton_preview
-        if priority and self.skeleton_model_path is not None and not self._group_specialist_failed:
-            detect = partial(self._run_priority_tomb_group, bounds=bounds, player=player,
-                             player_candidates=tuple(player_candidates), primary=tuple(primary), **world_options)
-        elif world_options:
-            detect = partial(detect, **world_options)
-        self._preview_pending_epoch = self._preview_epoch
-        self._preview_pending = self._preview_executor.submit(detect, scope, now, frame)
-        self._preview_next_at = now + _PREVIEW_INTERVAL
-        if not current:
-            self.group_preview_status = "inference_queued"
-
-        if priority:
-            self._group_preview_next_at = now + _GROUP_PREVIEW_RETRY
-            # The estimated-owner path borrows the asynchronous job, without delaying the frame.
-            if world_options:
+        else:
+            priority = (self.group_review_pending or bool(world_options)) and now >= self._group_preview_next_at
+            if not priority and now < self._preview_next_at:
+                if not current and self._preview_sample is None:
+                    self.group_preview_status = "waiting_for_retry"
                 return current
-            self._poll_skeleton_preview(scope, timeout=_GROUP_PREVIEW_WAIT)
-            if self._preview_pending is not None:
-                if not current:
-                    self.group_preview_status = "priority_timeout"
-                return current
-            self.group_review_pending = False
-            if self._preview_failed:
-                self.group_preview_status = "unavailable"
-                return ()
-            current = self._preview_current_skeletons(
-                frame, primary, player, player_candidates, group_model, time.monotonic())
-            self.group_preview_status = "current_candidate" if current else "no_current_candidate"
+            if self._preview_executor is None:
+                self._preview_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="TombPreview")
+            detect = self._run_tomb_group if group_model else self._run_skeleton_preview
+            if priority and self.skeleton_model_path is not None and not self._group_specialist_failed:
+                detect = partial(self._run_priority_tomb_group, bounds=bounds, player=player,
+                                 player_candidates=tuple(player_candidates), primary=tuple(primary), **world_options)
+            elif world_options:
+                detect = partial(detect, **world_options)
+            self._preview_pending_epoch = self._preview_epoch
+            self._preview_pending = self._preview_executor.submit(detect, scope, now, frame)
+            self._preview_next_at = now + _PREVIEW_INTERVAL
+            if not current:
+                self.group_preview_status = "inference_queued"
+            if priority:
+                self._group_preview_next_at = now + _GROUP_PREVIEW_RETRY
+                if not world_options:
+                    wait = _GROUP_PREVIEW_WAIT
+
+        if world_options and not world_options["world_dying"] and self._preview_pending_epoch is self._preview_epoch:
+            wait = _WORLD_GROUP_PREVIEW_WAIT
+        if not wait:
+            return current
+        self._poll_skeleton_preview(scope, timeout=wait)
+        if self._preview_pending is not None:
+            if not current:
+                self.group_preview_status = "world_timeout" if world_options else "priority_timeout"
+            return current
+        self.group_review_pending = False
+        if self._preview_failed:
+            self.group_preview_status = "unavailable"
+            return ()
+        current = self._preview_current_skeletons(
+            frame, primary, player, player_candidates, group_model, time.monotonic(), **world_options)
+        self.group_preview_status = "current_candidate" if current else "no_current_candidate"
         return current
 
     def _run_tomb_group(self, scope, started, frame, *, world_confirmed=(), world_dying=None):

@@ -624,6 +624,7 @@ class PlayerState:
     extended_world_estimate: bool = False
     estimate_diagnostic: RoleEstimateDiagnostic | None = None
     lost_stationary_owner: tuple[tuple, float] | None = None
+    world_prediction_limit_s: float = STATIONARY_WORLD_ESTIMATE_MAX_AGE
 
     def foot(self):
         if self.feet_point is not None:
@@ -1170,6 +1171,8 @@ class VisionPanel:
         self._frame_seq=0
         self._reload_pending=False                # 主线程请求热加载模板，由 worker 在检测间隙单线程应用
         self._role_reset_pending = False
+        self._role_refresh_pending = False
+        self._role_refresh_on_next_frame = False
         self._build(); self._place_window()
 
     def _log(self,s):self.log_cb(s)
@@ -1601,7 +1604,10 @@ class VisionPanel:
 
     def _track_nameplate_player(self, frame, detected, now):
         if self._maple_role is None:
-            self._maple_role = StandaloneRoleTracker(self.standalone_role_assets, StandaloneRoleGeometry(), logger=self._log)
+            self._maple_role = StandaloneRoleTracker(
+                self.standalone_role_assets, StandaloneRoleGeometry(), logger=self._log,
+                refresh_appearance=self._role_refresh_on_next_frame)
+            self._role_refresh_on_next_frame = False
         proposals = ()
         if detected is not None:
             proposals = tuple((score, box) for score, box in getattr(self.yolo, "character_detections", ())
@@ -1632,12 +1638,13 @@ class VisionPanel:
                 search_mode=("名牌已锁，短时遮挡"
                              if tracked.last_bbox and now - self._maple_role.last_named <= .55
                              else "名牌已锁，等待位置" if tracked.last_bbox else "寻找已标定角色"),
-                nameplate_status="人物已锁定" if tracked.last_bbox else "正在寻找本人",
+                nameplate_status=tracked.calibration_message or ("人物已锁定" if tracked.last_bbox else "正在寻找本人"),
                 nameplate_template=tracked.nameplate_template, yellow_status=tracked.yellow_status,
                 search_bbox=tracked.search_bbox, predicted_feet=tracked.predicted_feet,
                 minimap_dot=tracked.minimap_dot,
                 minimap_world_sample=getattr(tracked, "minimap_world_sample", None),
                 world_prediction_age_s=getattr(tracked, "world_prediction_age_s", None),
+                world_prediction_limit_s=getattr(tracked, "world_prediction_limit_s", STATIONARY_WORLD_ESTIMATE_MAX_AGE),
                 extended_world_estimate=getattr(tracked, "extended_world_estimate", False),
                 estimate_diagnostic=estimate_diagnostic,
                 lost_stationary_owner=getattr(tracked, "lost_stationary_owner", None),
@@ -1647,7 +1654,7 @@ class VisionPanel:
             face=tracked.facing, role_identity=tracked.identity,
             face_score=getattr(tracked, "face_score", 0.), face_margin=getattr(tracked, "face_margin", 0.),
             search_mode="名牌跟踪" if tracked.nameplate_box else "人物框续接",
-            nameplate_status="人物已锁定", nameplate_tag_box=tracked.nameplate_box,
+            nameplate_status=tracked.calibration_message or "人物已锁定", nameplate_tag_box=tracked.nameplate_box,
             nameplate_template=tracked.nameplate_template,
             nameplate_center_x=tracked.feet[0] if tracked.nameplate_box else None,
             nameplate_body_bbox=tracked.bbox if tracked.nameplate_box else None,
@@ -1719,6 +1726,9 @@ class VisionPanel:
                 with self._res_lock:
                     reset_role = self._role_reset_pending
                     self._role_reset_pending = False
+                    if reset_role:
+                        self._role_refresh_on_next_frame = self._role_refresh_pending
+                        self._role_refresh_pending = False
                     do_reload = self._reload_pending
                     self._reload_pending = False
                     if reset_role or do_reload:
@@ -2102,7 +2112,11 @@ class VisionPanel:
                         mobs = self._filter_monsters(st, mobs, classified_mobs=classified)
                     observation = None
                     observation_required = group_scope is not None and use_full_frame_candidates and cw_yolo
-                    if observation_required and yolo_ran:
+                    role_diagnostic = getattr(st, "estimate_diagnostic", None)
+                    provisional_role_frame = (getattr(role_diagnostic, "reason", "") == "capture_not_new"
+                                              or getattr(role_diagnostic, "stationary_blocker", "")
+                                              == "minimap_outlier_pending")
+                    if observation_required and yolo_ran and not provisional_role_frame:
                         observation = VisionPanel._make_group_observation(
                             self, group_scope, context[0], sample, st, mobs,
                             group_hold_owner, group_hold_mobs, world_candidates=candidates,
@@ -2248,7 +2262,8 @@ class VisionPanel:
         age = getattr(state, "world_prediction_age_s", None)
         feet = getattr(state, "predicted_feet", None)
         previous = getattr(state, "last_confirmed_bbox", None)
-        if (age is None or not 0 < age <= STATIONARY_WORLD_ESTIMATE_MAX_AGE or feet is None or previous is None
+        limit = getattr(state, "world_prediction_limit_s", STATIONARY_WORLD_ESTIMATE_MAX_AGE)
+        if (age is None or not 0 < age <= limit or feet is None or previous is None
                 or not state.locked or not state.predicted or state.prediction_source != "world"):
             return None
         box = VisionPanel._group_projected_bbox(previous, feet)
@@ -2273,7 +2288,8 @@ class VisionPanel:
         captured = sample.captured_mono
         elapsed = now - captured
         return (lease[0] <= captured <= now < lease[1] and elapsed <= .25
-                and owner[1] + elapsed <= STATIONARY_WORLD_ESTIMATE_MAX_AGE)
+                and owner[1] + elapsed <= getattr(state, "world_prediction_limit_s",
+                                                 STATIONARY_WORLD_ESTIMATE_MAX_AGE))
 
     def _world_group_reference(self, scope, sample, state, owner_box, confirmed_reference):
         if confirmed_reference is None:
@@ -2794,9 +2810,11 @@ class VisionPanel:
     def update_minimap_hint(self, position, confidence=0.0, image=None):
         self.minimap_img = image
 
-    def reload_role_templates(self):
+    def reload_role_templates(self, *, refresh_appearance=False):
         with self._res_lock:
+            self._role_refresh_pending = refresh_appearance
             self._role_reset_pending = True
+            self._result_source = None
 
     def select_monsters(self):MonsterDialog(self.parent,self.monster,self.reload)
     def reload(self):

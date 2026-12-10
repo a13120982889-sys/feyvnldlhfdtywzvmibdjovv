@@ -5249,6 +5249,9 @@ class AutoBot:
         self._dot_confidence = 0.0
         self._subway_recovery_terrain = None
         self._subway_recovery_deadline = None
+        self._route_recovery_terrain = None
+        self._route_recovery_probe = None
+        self._route_recovery_deadline = None
         self._tgt_repick_after = 0.0
         # ===== 视觉智能打怪（替代脚本的眼睛） =====
         self.vision_enabled = True       # 视觉识别开关
@@ -5429,9 +5432,18 @@ class AutoBot:
         self.map_cfg = cfg or {}
         self._subway_recovery_terrain = None
         self._subway_recovery_deadline = None
-        if self.map_cfg.get("cw_map_id") == "010003068":
+        self._route_recovery_terrain = None
+        self._route_recovery_probe = None
+        if map_id := self.map_cfg.get("cw_map_id"):
             from cw_route_preview import load_reference_terrain
-            self._subway_recovery_terrain = load_reference_terrain(self.map_cfg)
+            try:
+                terrain = load_reference_terrain(self.map_cfg)
+            except (AttributeError, TypeError, ValueError):
+                terrain = None
+            if map_id == "010003068":
+                self._subway_recovery_terrain = terrain
+            else:
+                self._route_recovery_terrain = terrain
         self.layers = self.map_cfg.get("layers", [])
         wps = []
         for li in self.layers:
@@ -7054,10 +7066,11 @@ class AutoBot:
             if not self._stationary_symmetric_combat():
                 return None
             if state.owner_state == "world":
+                limit = getattr(player, "world_prediction_limit_s", STATIONARY_WORLD_ESTIMATE_MAX_AGE)
                 if not (getattr(player, "prediction_source", "") == "world"
                         and getattr(player, "world_prediction_age_s", None) is not None
                         and getattr(player, "predicted_feet", None) is not None and owner_age is not None
-                        and 0 <= owner_age + wall_now - state.stamp <= STATIONARY_WORLD_ESTIMATE_MAX_AGE):
+                        and 0 <= owner_age + wall_now - state.stamp <= limit):
                     return None
                 if len(state.live) >= min_targets:
                     return state.live, len(state.live), fresh_vote, "world_estimate"
@@ -7282,6 +7295,9 @@ class AutoBot:
                 if self._subway_recovery_deadline == role_wait_deadline:
                     self._log_combat_sample("地铁遮挡脱困后重新确认人物", player, None)
                     self._subway_recovery_deadline = None
+                if self._route_recovery_deadline == role_wait_deadline:
+                    self._log_combat_sample("遮挡脱困后重新确认人物", player, None)
+                self._route_recovery_deadline = self._route_recovery_probe = None
                 self._smart_role_wait_deadline = role_wait_deadline = None
         if not role_confirmed and role_wait_deadline is None and self._smart_active:
             self._smart_role_wait_deadline = role_wait_deadline = now + 2.0
@@ -9355,6 +9371,112 @@ class AutoBot:
                                 detail=f"side={direction} dot=({x},{y}) world=({world_x:.0f},{dot_world_y:.0f})")
         return True
 
+    def _route_lost_role_recovery(self, position):
+        """One same-floor tap toward the route after a confirmed vision timeout."""
+        terrain = self._route_recovery_terrain
+        deadline = self._smart_role_wait_deadline
+        now = time.monotonic()
+        previous, self._route_recovery_probe = self._route_recovery_probe, None
+        if (terrain is None or deadline is None or now < deadline or self._route_recovery_deadline == deadline
+                or self.stand_mode or self.sub_st != self.NAV_HORIZ or not self.tgt or self._jp_seq
+                or not .70 <= self._dot_confidence <= 1.0 or not 0 <= now - self._dot_sample_at <= .25
+                or now < max(self._buff_cast_until, self._smart_burst_until,
+                             self._attack_jump_until, self._stand_attack_jump_until)
+                or self.kc.get_pressed() or self.kc.board_jump_active()):
+            return False
+        vision = self._vision or {}
+        player = self._vision_player()
+        map_id = vision.get("map_id")
+        timing = vision.get("timing") or {}
+        sample = vision.get("minimap_world_sample")
+        if (not map_id or map_id == "010003068" or terrain.get("map_id") != map_id
+                or (self.map_cfg or {}).get("cw_map_id") != map_id
+                or terrain.get("source_pack", {}).get("matches_installed") is not True
+                or self._combat_player_status(player) != "lost" or sample is None):
+            return False
+        try:
+            stamp, world_x, dot_world_y = sample
+            if (not all(math.isfinite(value) for value in sample) or not 0 <= now - stamp <= .25
+                    or abs(self._dot_sample_at - stamp) > .16
+                    or timing.get("captured_mono") != stamp or timing.get("capture_epoch") is None):
+                return False
+            x, y = position
+            target_x, target_y = self.tgt
+            mag = terrain["minimap"]["mag"]
+            if (not all(math.isfinite(value) for value in (x, y, target_x, target_y, mag))
+                    or not 0 <= mag <= 6 or abs(target_x - x) <= self.ARRIVE_X_THRESHOLD
+                    or self._layer_of(y) != self._layer_of(target_y)):
+                return False
+            world_per_pixel = 2 ** mag
+            sign = 1 if target_x > x else -1
+            jump_margin = self.JP_ARRIVE_PX
+            if any(abs(point["y"] - y) <= jump_margin
+                   and -jump_margin <= (point["x"] - x) * sign <= 64 / world_per_pixel + jump_margin
+                   for point in (self.map_cfg or {}).get("jump_points", ())):
+                return False
+        except (KeyError, OverflowError, TypeError, ValueError):
+            return False
+
+        if not self._route_recovery_runway(terrain, world_x, dot_world_y, sign, world_per_pixel):
+            return False
+        scope = (deadline, map_id, timing["capture_epoch"], sign)
+        self._route_recovery_probe = (scope, stamp, world_x, dot_world_y)
+        if previous is None or previous[0] != scope:
+            return False
+        _, last_stamp, last_x, last_y = previous
+        if not 0 <= stamp - last_stamp <= .25 or max(abs(world_x - last_x), abs(dot_world_y - last_y)) > world_per_pixel * .5:
+            return False
+        if stamp - last_stamp < .07:
+            self._route_recovery_probe = previous
+            return False
+
+        direction = "right" if sign > 0 else "left"
+        self.kc.tap(direction)
+        self._route_recovery_deadline = deadline
+        self._log_combat_sample("遮挡脱困，沿巡航方向轻移一次", player, None,
+                                detail=f"side={direction} dot=({x},{y}) world=({world_x:.0f},{dot_world_y:.0f})")
+        return True
+
+    @staticmethod
+    def _route_recovery_runway(terrain, world_x, dot_world_y, sign, world_per_pixel):
+        from cw_route_preview import _horizontal_span_contains
+
+        pad = world_per_pixel * .5
+        near_left, near_right = world_x - pad, world_x + pad
+        left = near_left - (64 if sign < 0 else 0)
+        right = near_right + (64 if sign > 0 else 0)
+        try:
+            segments = terrain["segments"]
+            heights = set()
+            for segment in segments:
+                x1, x2, y1, y2 = (segment[key] for key in ("x1", "x2", "y1", "y2"))
+                if not all(math.isfinite(value) for value in (x1, x2, y1, y2)):
+                    return False
+                if x1 >= x2 or x1 > near_right or x2 < near_left:
+                    continue
+                probe_x = min(x2, max(x1, world_x))
+                floor_y = y1 + (y2 - y1) * (probe_x - x1) / (x2 - x1)
+                if -pad <= floor_y - dot_world_y <= 9 * world_per_pixel:
+                    heights.add(floor_y)
+            if not heights:
+                return False
+
+            # The dot alone cannot distinguish overlapping floors. Each plausible
+            # floor must have a continuous flat path in the selected direction.
+            for floor_y in heights:
+                if not _horizontal_span_contains(segments, floor_y, left, right):
+                    return False
+                if any(portal["type"] and left - 48 <= portal["x"] <= right + 48
+                       and abs(portal["y"] - floor_y) <= 32 for portal in terrain["portals"]):
+                    return False
+                if any(left - 24 <= rope["x"] <= right + 24
+                       and min(rope["y1"], rope["y2"]) - 24 <= floor_y <= max(rope["y1"], rope["y2"]) + 24
+                       for rope in terrain["ladder_ropes"]):
+                    return False
+            return True
+        except (KeyError, OverflowError, TypeError, ValueError):
+            return False
+
     def _cruise(self, ok, p):
         r = {"event":"cruising"}
         if self.stand_mode and self._stand_attack_jump_until > time.monotonic():
@@ -9619,10 +9741,15 @@ class AutoBot:
                 self._stuck_jump_count = 0
                 self._stuck_down_jump_count = 0
                 # 已经在防卡死自救里的话也一并拉出来，别打怪打到一半还在跳
+                was_horizontal = self.sub_st == self.NAV_HORIZ
                 if self.sub_st == self.NAV_STUCK:
                     self.sub_st = self.NAV_HORIZ
-                if smart["event"] == "smart_wait_role" and ok and p and self._subway_lost_role_recovery(p):
-                    return {"event": "smart_recover_role"}
+                if smart["event"] == "smart_wait_role" and ok and p:
+                    if (self._subway_lost_role_recovery(p)
+                            or was_horizontal and self._route_lost_role_recovery(p)):
+                        return {"event": "smart_recover_role"}
+                if smart["event"] != "smart_wait_role" or not (ok and p and was_horizontal):
+                    self._route_recovery_probe = None
                 return smart
         else:
             # ★ 爬绳状态：不跑智能打怪，但必须把它自己的状态清干净。
@@ -11914,6 +12041,8 @@ class App:
                  font=("Microsoft YaHei", 10)).pack(side="left")
         ModernButton(role_row, text="手动标定", command=self._open_maple_calibration,
                      bg_color=Theme.ACCENT, fg_color=Theme.BG, padx=10, pady=4).pack(side="left", padx=8)
+        ModernButton(role_row, text="重新锁定", command=self._relock_maple_role,
+                     bg_color=Theme.SURFACE, fg_color=Theme.TEXT, padx=10, pady=4).pack(side="left")
         vr1=tk.Frame(vf,bg=Theme.BG);vr1.pack(fill="x",padx=8,pady=(0,3))
         # ★ 2026-10-14（用户要求）：按钮改成「预览窗口：开/关」下拉框，选项即时生效
         # ★ 2026-10-14（用户要求）：和上一行「视觉识别:」对齐 —— 标签不加 padx、
@@ -17877,6 +18006,34 @@ class App:
                 self.hp_attack_times_var.set(str(_v))
         except Exception:
             pass
+
+    def _relock_maple_role(self):
+        if not self._vision_switch_on():
+            self.vision_status_label.config(text="请开启视觉识别，再重新锁定人物", fg=Theme.WARN)
+            return
+        if not self._ensure_vision_panel(auto_start=True, quiet=True):
+            return
+        panel = self.vision_panel
+        panel.reload_role_templates(refresh_appearance=True)
+        self.vision_status_label.config(text="正在重新锁定人物…", fg=Theme.ACCENT)
+        self.log("重新锁定人物，正在读取当前外观")
+        deadline = time.monotonic() + 10.
+        request = object()
+        self._role_relock_request = request
+
+        def update_status():
+            if self._role_relock_request is not request or self.vision_panel is not panel:
+                return
+            player = panel.latest().get("player")
+            if (player is not None and player.locked and not player.predicted
+                    and player.nameplate_status != "正在重新锁定本人"):
+                self.vision_status_label.config(text="人物已锁定", fg=Theme.GOOD)
+            elif time.monotonic() < deadline:
+                self.root.after(200, update_status)
+            else:
+                self.vision_status_label.config(text="暂未锁定，请露出本人名牌后重试", fg=Theme.WARN)
+
+        self.root.after(200, update_status)
 
     def _open_maple_calibration(self):
         dialog = getattr(self, "_maple_calibration_dialog", None)

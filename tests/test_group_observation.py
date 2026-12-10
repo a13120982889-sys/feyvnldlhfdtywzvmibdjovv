@@ -126,6 +126,15 @@ class GroupObservationTests(TestCase):
         self.assertEqual((fallback["owner_state"], fallback["player_status"]), ("held", "lost"))
         self.assertEqual(fallback["live_mobs"], (old_mob,))
 
+    def test_group_world_owner_respects_the_locators_frame_specific_limit(self):
+        previous = (112, 100, 24, 46)
+        old = PlayerState(locked=True, predicted=True, last_confirmed_bbox=previous,
+                          predicted_feet=(124, 146), prediction_source="world", world_prediction_age_s=.70)
+        self.assertIsNone(VisionPanel._group_world_owner(old))
+        proven = replace(old, world_prediction_limit_s=.85)
+        self.assertEqual(VisionPanel._group_world_owner(proven), (previous, .70))
+        self.assertIsNone(VisionPanel._group_world_owner(replace(proven, world_prediction_age_s=.86)))
+
     def test_tomb_world_recovery_uses_projected_feet_and_keeps_group_filters(self):
         frame = np.zeros((320, 640, 3), dtype=np.uint8)
         sample = FrameSample(frame, 12, 4, 42., 15., 15.)

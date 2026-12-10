@@ -1293,6 +1293,18 @@ class CombatHandoffSimulationTest(unittest.TestCase):
                     self.assertFalse(bot._symmetric_evidence.armed)
                 self.assertEqual(sim.keys.direction_presses, [])
 
+    def test_world_estimate_after_nominal_limit_needs_extended_position_proof(self):
+        for limit in (.55, .85):
+            with self.subTest(limit=limit):
+                sim, pressed, cast_at = self._start_symmetric_group_on_route(gap=0.)
+                box = sim.bot._vision["player"].bbox
+                owner = SimpleNamespace(bbox=None, locked=True, predicted=True, last_confirmed_bbox=box,
+                                        prediction_source="world", predicted_feet=(sim.player_x, sim.player_y + 56),
+                                        world_prediction_age_s=.76, world_prediction_limit_s=limit)
+                self._observe_group_keyframe(sim, cast_at, .76, 2, (-46, 42), owner=owner,
+                                             owner_state="world", owner_age=.76)
+                self.assertEqual(pressed, ["s", "s"] if limit == .85 else ["s"])
+
     def test_post_s_world_estimate_recasts_only_with_fresh_evidence_and_without_movement(self):
         outcomes = ("fresh", "expired estimate", "old keyframe", "one target", "dying", "no proof", "moving")
         for outcome in outcomes:
@@ -1395,6 +1407,91 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         self.assertFalse(sim.keys.held)
         self.assertEqual(sim.observe("right", None, span=.10, update_bot=True)["event"], "nav_horiz")
         self.assertIsNone(bot._subway_recovery_deadline)
+
+    def _start_tomb_route_lost_wait(self):
+        sim, pressed, cast_at = self._start_symmetric_group_on_route()
+        terrain = {
+            "map_id": "010004134", "source_pack": {"matches_installed": True},
+            "minimap": {"mag": 4},
+            "segments": [{"x1": 0, "y1": 195, "x2": 1000, "y2": 195}],
+            "portals": [], "ladder_ropes": [],
+        }
+        bot = sim.bot
+        bot.map_cfg = {"cw_map_id": terrain["map_id"], "jump_points": []}
+        bot.layers = [{"waypoints": [(sim.x - 39, 100), (sim.x + 76, 100)]}]
+        bot._route_recovery_terrain = terrain
+
+        def obscured_at(elapsed, *, world_x=600., world_y=158., sampled_at=None, epoch=5, map_id="010004134"):
+            stamp = cast_at + (elapsed if sampled_at is None else sampled_at)
+            return sim.observe(
+                "right", None, span=cast_at + elapsed - sim.clock.now,
+                player_visible=False, update_bot=True,
+                timing={"captured_mono": stamp, "capture_epoch": epoch},
+                frame_data={"map_id": map_id, "minimap_world_sample": (stamp, world_x, world_y)})
+        obscured_at(.20)
+        return sim, pressed, obscured_at
+
+    def test_tomb_occlusion_taps_toward_route_once_after_fresh_same_floor_proof(self):
+        sim, pressed, obscured_at = self._start_tomb_route_lost_wait()
+        bot = sim.bot
+        original_target = bot.tgt
+        self.assertEqual(obscured_at(2.10)["event"], "smart_hold")
+        self.assertEqual(obscured_at(2.21)["event"], "smart_wait_role")
+        self.assertEqual(obscured_at(2.30, sampled_at=2.21)["event"], "smart_wait_role")
+        self.assertEqual(pressed, ["s"])
+        self.assertEqual(obscured_at(2.36)["event"], "smart_recover_role")
+        self.assertEqual(obscured_at(2.56)["event"], "smart_wait_role")
+        self.assertEqual(pressed, ["s", "right"])
+        self.assertEqual(bot.tgt, original_target)
+        self.assertEqual(sim.observe("right", None, span=.10, update_bot=True)["event"], "nav_horiz")
+        self.assertIsNone(bot._route_recovery_deadline)
+
+    def test_tomb_route_recovery_uses_the_left_waypoint_over_the_longer_runway(self):
+        sim, pressed, obscured_at = self._start_tomb_route_lost_wait()
+        sim.bot.tgt = (sim.x - 39, 100)
+        self.assertEqual(obscured_at(2.21, world_x=350.)["event"], "smart_wait_role")
+        self.assertEqual(obscured_at(2.33, world_x=350.)["event"], "smart_recover_role")
+        self.assertEqual(pressed, ["s", "left"])
+
+    def test_tomb_route_recovery_rejects_unproven_or_unsafe_motion(self):
+        for case in ("cliff", "rope", "portal", "jump point", "stale", "moving", "held",
+                     "new stream", "wrong map", "no topology", "different floor", "buff", "board jump"):
+            with self.subTest(case=case):
+                sim, pressed, obscured_at = self._start_tomb_route_lost_wait()
+                bot = sim.bot
+                terrain = bot._route_recovery_terrain
+                self.assertEqual(obscured_at(2.21)["event"], "smart_wait_role")
+                sample = {}
+                if case == "cliff":
+                    terrain["segments"][0]["x2"] = 630
+                elif case == "rope":
+                    terrain["ladder_ropes"].append({"x": 640, "y1": 115, "y2": 195})
+                elif case == "portal":
+                    terrain["portals"].append({"x": 640, "y": 195, "type": 2})
+                elif case == "jump point":
+                    bot.map_cfg["jump_points"] = [{"x": sim.x + 4, "y": 100}]
+                elif case == "stale":
+                    sample["sampled_at"] = 2.
+                elif case == "moving":
+                    sample["world_y"] = 170.
+                elif case == "held":
+                    sim.keys.hold("up")
+                elif case == "new stream":
+                    sample["epoch"] = 6
+                elif case == "wrong map":
+                    sample["map_id"] = "010004135"
+                elif case == "no topology":
+                    terrain.pop("ladder_ropes")
+                elif case == "different floor":
+                    bot.layers.append({"waypoints": [(sim.x + 76, 90)]})
+                    bot.tgt = (sim.x + 76, 90)
+                elif case == "buff":
+                    bot._buff_cast_until = sim.clock.now + 1.
+                else:
+                    sim.keys.board_pending.append((sim.clock.now + 1., "alt", True))
+                wanted = "buff_cast" if case == "buff" else "smart_wait_role"
+                self.assertEqual(obscured_at(2.31, **sample)["event"], wanted)
+                self.assertEqual(pressed, ["s"])
 
     def test_post_s_confirmed_owner_resumes_patrol_when_fresh_observations_remain_empty(self):
         sim, pressed, cast_at = self._start_symmetric_group_on_route()

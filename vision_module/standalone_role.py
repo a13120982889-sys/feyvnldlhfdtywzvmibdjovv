@@ -23,6 +23,9 @@ from .player_localization_standalone.src.vision.player_localizer import (
 from .player_localization_standalone.src.vision.player_name_identity import NameplateIdentity
 from .player_localization_standalone.src.vision.tracker import TrackerResult
 
+STATIONARY_WORLD_ESTIMATE_MAX_AGE = .55
+STATIONARY_WORLD_JITTER_MAX_AGE = .85
+
 
 @dataclass(frozen=True)
 class RoleEstimateDiagnostic:
@@ -61,6 +64,7 @@ class RoleObservation:
     face_margin: float = 0.
     prediction_source: str = ""
     world_prediction_age_s: float | None = None
+    world_prediction_limit_s: float = STATIONARY_WORLD_ESTIMATE_MAX_AGE
     extended_world_estimate: bool = False
     estimate_diagnostic: RoleEstimateDiagnostic | None = None
     lost_stationary_owner: tuple[tuple, float] | None = None
@@ -78,11 +82,15 @@ def locator_settings(map_id):
 _DIM_NAME_GAMMA = .60
 _DIM_NAME_TABLE = np.rint(255 * (np.arange(256) / 255.) ** _DIM_NAME_GAMMA).astype(np.uint8)
 _OCCLUSION_SECONDS = .20
-STATIONARY_WORLD_ESTIMATE_MAX_AGE = .55
+_DUPLICATE_CAPTURE_GRACE = .08
 LOST_STATIONARY_S_MAX_AGE = 1.0
 _COMBAT_JITTER_MINIMAP_PX = 1.5
 _COMBAT_SETTLED_WINDOW = .16
-_COMBAT_SETTLED_SPREAD_PX = .125
+_COMBAT_SETTLED_SPREAD_PX = .40
+_COMBAT_SETTLED_VERTICAL_PX = .20
+_COMBAT_HISTORY_MIN_SPAN = .12
+_COMBAT_HISTORY_MAX_GAP = .16
+_COMBAT_OUTLIER_PX = 2.
 _LOST_STATIONARY_MAX_SCREEN_SHIFT = 16.
 _SUBWAY_WRAITH_MAP = "010003068"
 
@@ -124,7 +132,7 @@ def calibration_image(frame, nameplate):
 
 
 class StandaloneRoleTracker:
-    def __init__(self, assets, geometry=None, *, logger=None):
+    def __init__(self, assets, geometry=None, *, logger=None, refresh_appearance=False):
         self.assets = assets
         self.geometry = geometry
         self.log = logger or (lambda _: None)
@@ -136,7 +144,10 @@ class StandaloneRoleTracker:
         self.calibration_scope = None
         self.scope_generation = 0
         self.scope_started = 0.
-        self.last_capture = float("-inf")
+        self.refresh_appearance = refresh_appearance
+        self.refresh_until = None
+        self.last_capture = self.last_capture_received = float("-inf")
+        self.duplicate_captures = 0
         self.clock_offset = time.perf_counter() - time.monotonic()
         self.locator = None
         self.key = None
@@ -156,14 +167,16 @@ class StandaloneRoleTracker:
         if self.geometry is not None:
             self.geometry.close()
 
-    def _read_identity(self, frame, proposals, minimap, known_name, refresh):
+    def _read_identity(self, frame, proposals, minimap, known_name, refresh, same_owner=False):
         name = self.reader.read_hud(frame)
+        if same_owner and name and known_name and name != known_name:
+            return name, None
         name = (name or known_name) if refresh else name
         if not name or (name == known_name and not refresh):
             return name, None
         return name, self.reader.identify(frame, proposals, name, minimap_box=minimap)
 
-    def _auto_calibrate(self, frame, now, proposals, minimap, profile, owner, scope, refresh):
+    def _auto_calibrate(self, frame, now, proposals, minimap, profile, owner, scope, refresh, *, same_owner=False):
         if self.job is not None and self.job[0].done():
             future, image, stamp, old_scope = self.job
             self.job = None
@@ -192,14 +205,15 @@ class StandaloneRoleTracker:
                             frame=prepared[0], nameplate=prepared[1], feet=candidate.feet, body=candidate.bbox,
                             polygon=polygon, facing="right", owner=candidate.name, facing_confirmed=False,
                             expected=profile, input_gamma=prepared[2]):
-                        self.log("人物已自动标定（独立定位器）")
+                        self.log("人物外观已更新，正在重新锁定" if same_owner else "人物已自动标定（独立定位器）")
                         self.samples.clear()
                         return True
-        if self.job is None and proposals and (profile is None or owner) and now >= self.next_scan:
+        if self.job is None and proposals and (profile is None or owner or same_owner) and now >= self.next_scan:
             if self.worker is None:
                 self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="StandaloneRoleCalibration")
             image = frame.copy()
-            future = self.worker.submit(self._read_identity, image, tuple(proposals), minimap, owner, refresh)
+            future = self.worker.submit(self._read_identity, image, tuple(proposals), minimap, owner, refresh,
+                                        same_owner=same_owner)
             self.job = future, image, now, scope
             self.next_scan = now + (1.5 if profile is not None and not self.samples and not refresh else .22)
         return False
@@ -265,7 +279,7 @@ class StandaloneRoleTracker:
         if anchor is None:
             trace["jitter_reject_reason"] = "anchor_missing"
             return None
-        basis, reference, last_sample, anchor_camera = anchor
+        basis, reference, last_sample, anchor_camera, anchor_feet = anchor
         if (context.get("map_id"), context.get("world_basis")) != basis:
             trace["jitter_reject_reason"] = "anchor_basis_changed"
             return None
@@ -280,10 +294,11 @@ class StandaloneRoleTracker:
         if history[-1][0] != native_stamp or history[-1][1] != tuple(context["world"]):
             trace["jitter_reject_reason"] = "history_tail_not_current"
             return None
-        if not .16 <= native_stamp - history[0][0] <= .25:
+        if not _COMBAT_HISTORY_MIN_SPAN <= native_stamp - history[0][0] <= .25:
             trace["jitter_reject_reason"] = "history_span_out_of_bounds"
             return None
-        if any(not 0 < right[0] - left[0] <= .12 for left, right in zip(history, history[1:])):
+        if any(not 0 < right[0] - left[0] <= _COMBAT_HISTORY_MAX_GAP
+               for left, right in zip(history, history[1:])):
             trace["jitter_reject_reason"] = "history_gap_out_of_bounds"
             return None
 
@@ -292,9 +307,33 @@ class StandaloneRoleTracker:
         if any(offset is None for offset in offsets):
             trace["jitter_reject_reason"] = "minimap_scale_invalid"
             return None
-        if not all(abs(value) <= _COMBAT_JITTER_MINIMAP_PX for offset in offsets for value in offset):
-            trace["jitter_reject_reason"] = "minimap_excursion"
+        camera = prior.get("camera_world")
+        if anchor_camera is None or camera is None:
+            trace["jitter_reject_reason"] = "camera_missing"
             return None
+        scale = PlayerCameraPrior._scale(context)
+        feet = self.motion_reference[1]
+        point = tuple(foot + (origin - current) * scale
+                      for foot, origin, current in zip(anchor_feet, anchor_camera, camera))
+
+        # Only an isolated return-to-anchor blip may be ignored. The current
+        # outlier can hold the display briefly, but is never fresh world proof.
+        outliers = [i for i, offset in enumerate(offsets) if max(map(abs, offset)) > _COMBAT_JITTER_MINIMAP_PX]
+        if outliers:
+            index = outliers[0]
+            supported = (len(outliers) == 1 and index > 0 and max(map(abs, offsets[index])) <= _COMBAT_OUTLIER_PX + 1e-6
+                         and all(max(map(abs, offset)) <= .5 for i, offset in enumerate(offsets) if i != index))
+            if supported and index < len(offsets) - 1:
+                offsets[index] = offsets[index - 1]
+                trace["jitter_mode"] = "isolated_outlier_recovered"
+            elif (supported and self._settling_world_anchor is None and now - last_sample <= _COMBAT_HISTORY_MAX_GAP
+                  and math.dist(point, feet) <= _LOST_STATIONARY_MAX_SCREEN_SHIFT):
+                trace["jitter_mode"] = "awaiting_outlier_return"
+                trace["jitter_reject_reason"] = "minimap_excursion"
+                return point
+            else:
+                trace["jitter_reject_reason"] = "minimap_excursion"
+                return None
         needs_settle = self._settling_world_anchor is not None
         for axis in zip(*offsets):
             if max(abs(value) for value in axis) <= .5:
@@ -309,20 +348,12 @@ class StandaloneRoleTracker:
                 trace["jitter_reject_reason"] = "minimap_no_recent_return"
                 needs_settle = True
 
-        camera = prior.get("camera_world")
-        if anchor_camera is None or camera is None:
-            trace["jitter_reject_reason"] = "camera_missing"
-            return None
-        scale = PlayerCameraPrior._scale(context)
-        feet = self.motion_reference[1]
-        point = tuple(foot + (origin - current) * scale
-                      for foot, origin, current in zip(feet, anchor_camera, camera))
         if not needs_settle:
             return point
 
         # A stopped sideways nudge must stay on the original floor. Project the
         # new measured position, while keeping the original confirmation limit.
-        if max(abs(y) for _, y in offsets) > _COMBAT_SETTLED_SPREAD_PX:
+        if max(abs(y) for _, y in offsets) > _COMBAT_SETTLED_VERTICAL_PX:
             return None
         point = tuple(value + (current - original) * scale
                       for value, current, original in zip(point, context["world"], reference))
@@ -333,8 +364,16 @@ class StandaloneRoleTracker:
         start = max((index for index, (stamp, _) in enumerate(history)
                      if native_stamp - stamp >= _COMBAT_SETTLED_WINDOW), default=0)
         recent = offsets[start:]
-        if (len(recent) >= 3
-                and all(max(axis) - min(axis) <= _COMBAT_SETTLED_SPREAD_PX for axis in zip(*recent))):
+        # Allow quantization spread, but still reject a coherent displacement
+        # in the last tenth of a second even if the latest interval was flat.
+        tail_start = max((index for index, (stamp, _) in enumerate(history) if native_stamp - stamp >= .10),
+                         default=0)
+        tail = offsets[tail_start:]
+        tail_moves = any(abs(axis[-1] - axis[0]) > .125 and abs(axis[-1] - axis[0]) >= .85 * sum(
+            abs(r - l) for l, r in zip(axis, axis[1:])) for axis in zip(*tail))
+        if (len(recent) >= 3 and native_stamp - history[start][0] >= _COMBAT_HISTORY_MIN_SPAN
+                and all(max(axis) - min(axis) <= _COMBAT_SETTLED_SPREAD_PX for axis in zip(*recent))
+                and not tail_moves):
             trace["jitter_mode"] = "settled_nudge"
             return point
         trace["jitter_mode"] = "awaiting_settle"
@@ -345,7 +384,7 @@ class StandaloneRoleTracker:
         self._stationary_world_anchor = None
         if anchor is None or not 0 < age <= LOST_STATIONARY_S_MAX_AGE:
             return None
-        basis, world, last_sample, anchor_camera = anchor
+        basis, world, last_sample, anchor_camera, anchor_feet = anchor
         if ((context.get("map_id"), context.get("world_basis")) != basis
                 or not 0 < now - last_sample <= .25):
             return None
@@ -355,7 +394,7 @@ class StandaloneRoleTracker:
             return None
         if math.dist(point, self.motion_reference[1]) > _LOST_STATIONARY_MAX_SCREEN_SHIFT:
             return None
-        self._stationary_world_anchor = basis, world, now, anchor_camera
+        self._stationary_world_anchor = basis, world, now, anchor_camera, anchor_feet
         width, height = self.last_box[2:]
         x, y = point
         return (round(x - width / 2), round(y - height), width, height), max(age, anchor_age)
@@ -453,13 +492,20 @@ class StandaloneRoleTracker:
             trace["jitter_projected_feet"] = jitter_projection
             if trace["jitter_mode"] == "awaiting_settle":
                 stationary_blocker = stationary_blocker or "minimap_motion_unverified"
-            if in_frame(jitter_projection):
+            if trace["jitter_mode"] == "awaiting_outlier_return":
+                stationary_blocker = "minimap_outlier_pending"
+                if in_frame(jitter_projection) and age <= STATIONARY_WORLD_ESTIMATE_MAX_AGE:
+                    trace["applied_projected_feet"] = jitter_projection
+                    return estimate("minimap_outlier_pending", **options, predicted_feet=jitter_projection,
+                                    prediction_source="held")
+            elif in_frame(jitter_projection):
                 jitter_delta = math.dist(jitter_projection, measured_feet)
                 trace["jitter_projection_delta_px"] = jitter_delta
                 if jitter_delta <= _LOST_STATIONARY_MAX_SCREEN_SHIFT:
                     point = jitter_projection
                     stationary_blocker = ""
                     stationary_jitter = True
+                    max_age = STATIONARY_WORLD_JITTER_MAX_AGE
                     trace["jitter_reject_reason"] = None
                     if trace["jitter_mode"] == "settled_nudge":
                         self._stationary_world_anchor = anchor
@@ -482,21 +528,22 @@ class StandaloneRoleTracker:
         # Retain the original reference while checking a small nudge. Pending
         # positions never qualify as lost-stationary attack evidence.
         if trace["jitter_mode"] == "awaiting_settle" and not world_blocker:
-            basis, reference, _, anchor_camera = anchor
-            self._settling_world_anchor = basis, reference, now, anchor_camera
+            basis, reference, _, anchor_camera, anchor_feet = anchor
+            self._settling_world_anchor = basis, reference, now, anchor_camera, anchor_feet
         else:
             self._settling_world_anchor = None
         if not age <= max_age:
             return estimate("short_window_expired" if max_age == _OCCLUSION_SECONDS else "world_window_expired",
                             lost_stationary_owner=lost_owner)
 
-        anchor_limit = STATIONARY_WORLD_ESTIMATE_MAX_AGE if extended else _OCCLUSION_SECONDS
+        anchor_limit = max_age if extended else _OCCLUSION_SECONDS
         if not world_blocker and (anchor_age is None or not 0 <= anchor_age <= anchor_limit):
             world_blocker = "world_anchor_expired"
         if not world_blocker and (not extended or not stationary_blocker):
             trace["applied_projected_feet"] = tuple(point)
             return estimate("world_prediction", **options, predicted_feet=tuple(point), prediction_source="world",
                             world_prediction_age_s=age if not stationary_blocker else None,
+                            world_prediction_limit_s=max_age,
                             extended_world_estimate=extended)
         if extended:
             return estimate(world_blocker or stationary_blocker, lost_stationary_owner=lost_owner)
@@ -519,21 +566,48 @@ class StandaloneRoleTracker:
             self.scope_started = now
             self.samples.clear()
             self.next_scan = now
-            self.last_capture = float("-inf")
+            self.last_capture = self.last_capture_received = float("-inf")
+            self.duplicate_captures = 0
             self._clear_position()
+        received = time.monotonic()
         if now <= self.last_capture:
-            self._settling_world_anchor = None
+            self.duplicate_captures += 1
+            receive_age = received - self.last_capture_received
+            age = self.last_capture - self.last_lock + receive_age
+            held = (profile is not None and self.motion_reference is not None and self.last_box is not None
+                    and self.duplicate_captures <= 2 and not direction and 0 <= receive_age <= _DUPLICATE_CAPTURE_GRACE
+                    and self.last_capture - now <= _DUPLICATE_CAPTURE_GRACE and 0 <= age <= _OCCLUSION_SECONDS)
+            if not held:
+                self._stationary_world_anchor = self._settling_world_anchor = None
             return RoleObservation(calibrated=profile is not None, identity=Path(profile).name if profile else None,
-                                   estimate_diagnostic=RoleEstimateDiagnostic("capture_not_new"))
-        self.last_capture = now
-        refresh = bool(owner and now - max(self.last_lock, self.scope_started) > 1.)
-        if self._auto_calibrate(frame, now, proposals, minimap_box, profile, owner, self.scope_generation, refresh):
+                                   last_bbox=self.last_box if held else None,
+                                   predicted_feet=self.motion_reference[1] if held else None,
+                                   prediction_source="held" if held else "",
+                                   estimate_diagnostic=RoleEstimateDiagnostic(
+                                       "capture_not_new", lock_age_s=age if math.isfinite(age) else None,
+                                       limit_s=_OCCLUSION_SECONDS if held else None))
+        self.last_capture, self.last_capture_received = now, received
+        self.duplicate_captures = 0
+        if self.refresh_appearance and self.refresh_until is None:
+            self.refresh_until = now + 8.
+        if self.refresh_appearance and now >= self.refresh_until:
+            self.refresh_appearance = False
+            self.scope_generation += 1
+            self.samples.clear()
+            self.log("未能更新人物外观，请露出本人名牌后重试")
+        manual_refresh = self.refresh_appearance
+        refresh = manual_refresh or bool(owner and now - max(self.last_lock, self.scope_started) > 1.)
+        if self._auto_calibrate(frame, now, proposals, minimap_box, profile, owner, self.scope_generation, refresh,
+                                same_owner=manual_refresh):
+            self.refresh_appearance = False
             profile, owner, facing_confirmed = self.assets.active()
+        refresh_message = "正在重新锁定本人" if self.refresh_appearance else ""
         switching = owner and self.samples and self.samples[-1][2].name != owner and len(self.samples) >= 2
         geometry = self.geometry.get(map_id) if self.geometry is not None else None
         if profile is None or switching:
             self._stationary_world_anchor = self._settling_world_anchor = None
-            return RoleObservation(calibration_message="正在自动识别新角色" if switching else "等待清晰的本人名牌",
+            message = refresh_message or ("正在自动识别新角色" if switching else "等待清晰的本人名牌")
+            return RoleObservation(calibration_message=message,
                                    estimate_diagnostic=RoleEstimateDiagnostic("calibration_unavailable"))
         locator = self._locator(profile, map_id, geometry)
         locator.registered_minimap = (
@@ -555,8 +629,18 @@ class StandaloneRoleTracker:
         yellow_status = "黄点联动" if packet.get("world") is not None else "黄点已观测" if packet.get("yellow") else ""
         prior = packet.get("prior") or {}
         minimap_world = packet.get("registered_minimap_world")
+        context = packet.get("world_context") or {}
+        native_stamp = now + self.clock_offset
+        if (minimap_world is None and map_id is not None and map_id != _SUBWAY_WRAITH_MAP
+                and confirmed_map_id == map_id and isinstance(geometry, dict)
+                and str(geometry.get("map_id")).lstrip("0") == str(map_id).lstrip("0")
+                and str(context.get("map_id")).lstrip("0") == str(map_id).lstrip("0")
+                and packet.get("yellow") and context.get("frame_at") == context.get("observed_at") == native_stamp
+                and PlayerCameraPrior.fresh(context, native_stamp)):
+            minimap_world = tuple(context["world"])
         options = dict(nameplate_template=tag, identity=Path(profile).name, calibrated=True,
-                       yellow_status=yellow_status, search_bbox=prior.get("roi"), minimap_dot=minimap_dot,
+                       calibration_message=refresh_message, yellow_status=yellow_status,
+                       search_bbox=prior.get("roi"), minimap_dot=minimap_dot,
                        minimap_world_sample=(now, *minimap_world) if minimap_world is not None else None)
         if packet.get("conflicted") or (prior.get("conflicted") and not packet.get("observed")):
             self._clear_position()
@@ -567,20 +651,33 @@ class StandaloneRoleTracker:
             occluded = self._occluded(
                 frame, now, packet, prior, stationary_symmetric_combat=stationary_symmetric_combat,
                 direction=direction)
+            occlusion_diagnostic = occluded["estimate_diagnostic"]
+            if occlusion_diagnostic.stationary_blocker == "minimap_outlier_pending":
+                options["minimap_world_sample"] = None
             return RoleObservation(**occluded, **options)
         self.last_box = tuple(bbox)
         self.last_lock = now
         feet = tuple(feet)
         self.motion_reference = frame, feet
+        previous_anchor = self._stationary_world_anchor
         self._stationary_world_anchor = self._settling_world_anchor = None
-        context = packet.get("world_context") or {}
-        native_stamp = now + self.clock_offset
-        if (direction == 0 and context.get("map_id") and context.get("frame_at") == native_stamp
-                and context.get("observed_at") == native_stamp and context.get("horizontal_moving") is False
-                and PlayerCameraPrior.fresh(context, native_stamp)):
-            basis = context["map_id"], context.get("world_basis")
+        if not direction and context.get("horizontal_moving") is not True:
+            fresh = (context.get("map_id") and context.get("frame_at") == context.get("observed_at") == native_stamp
+                     and context.get("horizontal_moving") is False and PlayerCameraPrior.fresh(context, native_stamp))
+            basis = context.get("map_id"), context.get("world_basis")
             camera = prior.get("camera_world") if prior.get("frame_at") == native_stamp else None
-            self._stationary_world_anchor = basis, tuple(context["world"]), now, camera
+            same_anchor = (previous_anchor is not None and (not basis[0] or basis == previous_anchor[0])
+                           and 0 < now - previous_anchor[2] <= _COMBAT_HISTORY_MAX_GAP
+                           and math.dist(feet, previous_anchor[4]) <= 4)
+            offset = (self._minimap_pixel_offset(context["world"], previous_anchor[1], context.get("steps", (1., 1.)))
+                      if fresh and same_anchor else None)
+            jump = max(map(abs, offset)) if offset is not None else 0.
+            if same_anchor and (not fresh or camera is None or _COMBAT_JITTER_MINIMAP_PX < jump <= _COMBAT_OUTLIER_PX):
+                # An independently confirmed nearby screen pose can retain the
+                # last valid reference without renewing its world observation.
+                self._stationary_world_anchor = previous_anchor
+            elif fresh and jump <= _COMBAT_JITTER_MINIMAP_PX:
+                self._stationary_world_anchor = basis, tuple(context["world"]), now, camera, feet
         facing, face_score, face_margin = self._facing(
             detector, frame if visual_frame is None else visual_frame, feet, now, facing_confirmed)
         nameplate_box = None
