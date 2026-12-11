@@ -41,9 +41,11 @@ class PreviewExecutor:
         self.ready = ready
         self.ready_after = ready_after
         self.futures = []
+        self.jobs = []
         self.barless = barless
 
     def submit(self, callback, scope, started, frame):
+        self.jobs.append((callback, (scope, started, frame)))
         future = PreviewFuture((scope, started, frame, self.boxes, self.barless),
                                self.ready, self.ready_after)
         self.futures.append(future)
@@ -190,6 +192,35 @@ class TombGroupPriorityTests(TestCase):
             _WORLD_GROUP_PREVIEW_WAIT, _WORLD_GROUP_PREVIEW_RETRY_WAIT, _WORLD_GROUP_PREVIEW_RETRY_WAIT,
         ])
         self.assertEqual(len(executor.futures), 1)
+
+    def test_world_preview_reports_worker_latency_and_a_retry_that_just_missed(self):
+        messages = []
+        self.detector.log = messages.append
+        executor = PreviewExecutor(ready=False)
+        self.detector._preview_executor = executor
+        frame = scene(extra_bar=False)
+        proof = dict(world_confirmed=(self.other,), world_dying=())
+
+        def detect(scope, started, image, **options):
+            return scope, started, image, (), (self.other,)
+
+        high_res = "vision_module.nearby_mob_detector.time.perf_counter"
+        with (patch.object(self.detector, "_run_priority_tomb_group", side_effect=detect),
+              patch(high_res, side_effect=(10., 10.058, 10.01, 10.061, 10.08))):
+            self.assertEqual(self.preview(frame, **proof), ())
+            self.assertEqual(self.preview(frame, at=10.05, **proof), ())
+            future = executor.futures[0]
+            callback, args = executor.jobs[0]
+            future.output = callback(*args)
+            future.ready = True
+            self.assertEqual(self.preview(frame, at=10.08, **proof), (self.other,))
+
+        self.assertEqual(future.waits, [_WORLD_GROUP_PREVIEW_WAIT, _WORLD_GROUP_PREVIEW_RETRY_WAIT, 0.])
+        self.assertEqual(messages, [
+            "[墓地补检耗时] jobs=1 queue_p50_ms=10.0 queue_p95_ms=10.0 worker_p50_ms=51.0 "
+            "worker_p95_ms=51.0 collect_p50_ms=19.0 collect_p95_ms=19.0 "
+            "retry_jobs=1 retry_timeout_jobs=1 retry_late_within_5ms=1",
+        ])
 
     def test_world_uses_short_retry_for_job_previously_waited_on_from_confirmed_frame(self):
         executor = PreviewExecutor((self.other,), ready=False)

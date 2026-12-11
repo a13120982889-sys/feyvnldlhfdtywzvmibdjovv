@@ -1232,8 +1232,8 @@ class VisionPanel:
             started = previous[0] if previous is not None and now < previous[1] else now
             self._stationary_symmetric_combat_lease = started, now + .25
 
-    def set_stationary_directional_combat(self, active: bool):
-        """Grant a short positional lease while a directional attack is stationary."""
+    def set_stationary_directional_combat(self, active: bool, *, expires_at=None):
+        """Grant a short positional lease bounded by the last confirmed attack."""
         with self._res_lock:
             context = getattr(self, "_nearby_map", (None,))
             source = getattr(self, "frame_source", None)
@@ -1241,10 +1241,14 @@ class VisionPanel:
                 self._stationary_directional_combat_lease = None
                 return
             now = time.monotonic()
+            deadline = now + .25 if expires_at is None else min(expires_at, now + .25)
+            if not now < deadline:
+                self._stationary_directional_combat_lease = None
+                return
             previous = getattr(self, "_stationary_directional_combat_lease", None)
             started = (previous[0] if previous is not None and now < previous[1]
                        and previous[2] is context and previous[3] is source else now)
-            self._stationary_directional_combat_lease = started, now + .25, context, source
+            self._stationary_directional_combat_lease = started, deadline, context, source
 
     @staticmethod
     def _directional_stationary_lease_active(panel, captured_mono):

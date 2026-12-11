@@ -6997,6 +6997,7 @@ class AutoBot:
             self._smart_burst_tap_end = now + release_delay
             self._smart_burst_until = self._smart_burst_tap_end + random.uniform(gap_low, gap_high)
         self._smart_tap_t = self._smart_burst_until
+        self._smart_burst_first_tap_at = tap_started_at if tap_release_at is not None else None
         return count
 
     def _reset_group_attack_debounce(self):
@@ -7055,24 +7056,26 @@ class AutoBot:
                 and self._smart_turn_request is None and not self.kc.board_jump_active()
                 and not MOVEMENT_KEYS.intersection(self.kc.get_pressed()))
 
-    def _stationary_directional_combat(self):
-        """站定连打时短暂保留定位依据，出手仍由同帧怪框证据决定。"""
+    def _stationary_directional_combat(self) -> float | None:
+        """返回当前接战的位置宽限截止时刻，出手仍由同帧怪框证据决定。"""
+        contact = self._directional_contact
+        if contact is None or contact.stationary_until is None:
+            return None
+        vision = self._vision or {}
         if (not self.run or not self.vision_enabled or not self.smart_monster or not self._smart_active
                 or self.attack_pattern != "normal" or self.stand_mode or self.blind_attack
                 or self.st != self.CRUISE or self.sub_st not in (None, self.NAV_HORIZ) or self._jp_seq
                 or self._smart_turn_request is not None or self._smart_released_turn is not None
-                or self.kc.board_jump_active() or self.kc.movement_active()):
-            return False
-        contact = self._directional_contact
-        vision = self._vision or {}
+                or self.kc.board_jump_active() or self.kc.movement_active()
+                or contact.map_id != vision.get("map_id")
+                or contact.capture_epoch != (vision.get("timing") or {}).get("capture_epoch")
+                or self._smart_attack_face != contact.ack[0] or self.kc.last_direction_press() != contact.ack):
+            contact.stationary_until = None
+            return None
         now = time.monotonic()
-        return (contact is not None and self._smart_prev_inrange
-                and 0 <= now - self._smart_inrange_t <= .75
-                and 0 <= now - contact.submitted_at <= 1.5
-                and 0 < contact.ack[1] <= now - .12
-                and contact.map_id == vision.get("map_id")
-                and contact.capture_epoch == (vision.get("timing") or {}).get("capture_epoch")
-                and self._smart_attack_face == contact.ack[0] and self.kc.last_direction_press() == contact.ack)
+        if now < contact.stationary_until and 0 < contact.ack[1] <= now - .12:
+            return contact.stationary_until
+        return None
 
     def _symmetric_group_min_targets(self, vision):
         overrides = (getattr(self, "cfg", None) or {}).get("group_min_targets_by_map", {})
@@ -7131,6 +7134,28 @@ class AutoBot:
             state.targets = state.matched = live
             state.last_live_at = stamp
             state.empty = 0
+            if (self._smart_active and state.awaiting_fallback and state.last_attack_was_bridge
+                    and state.bridge_used and seq is not None and stamp > state.consumed_at
+                    and owner_state == role_status == "confirmed" and len(live) >= max(2, min_targets)
+                    and packet.get("owner_bbox") is not None and packet.get("dying_supported", False)
+                    and not dying):
+                captured_mono = packet.get("captured_mono")
+                bridge_at = self._last_symmetric_submission_at
+                if (captured_mono is not None and bridge_at is not None and bridge_at < captured_mono
+                        and 0 <= time.monotonic() - captured_mono <= .25):
+                    owner = packet["owner_bbox"]
+                    left, top, right, bottom = attack_box_bounds(owner, self.attack_range_px, self.attack_box_h)
+                    confirmed = []
+                    for mob in live:
+                        _, x, y, width, height = mob[:5]
+                        if (left <= x + width * .5 <= right and top <= y + height * .5 <= bottom
+                                and self._same_layer(owner, mob)
+                                and not any(self._group_box_matches(mob[1:5], old[1:5]) for old in confirmed)):
+                            confirmed.append(mob)
+                    if len(confirmed) >= max(2, min_targets):
+                        # 恢复群攻续放，单怪过渡额度仍已消耗。
+                        state.targets = state.matched = tuple(confirmed)
+                        state.armed = True
         elif state.armed and role_status != "lost" and owner_state != "missing":
             state.matched = tuple(mob for mob in live if any(self._group_box_matches(mob[1:5], old) for old in previous))
             if state.matched:
@@ -7331,9 +7356,11 @@ class AutoBot:
             capture = vision.get("capture_ts", vision.get("frame_ts", 0.0))
             if (0 <= time.time() - capture <= .25
                     and self._smart_attack_face in ("left", "right") and ack[0] == self._smart_attack_face):
+                first_tap = self._smart_burst_first_tap_at
                 self._directional_contact = self._DirectionalContact(
                     now, ack, tuple(target[1:5]), vision.get("map_id"),
-                    (vision.get("timing") or {}).get("capture_epoch"))
+                    (vision.get("timing") or {}).get("capture_epoch"),
+                    stationary_until=first_tap + .75 if first_tap is not None else None)
         if extra and submitted:
             extra_key = self.hp_attack_key or attack_key
             self._log_combat_sample(f"掉血补按键 {extra} 次 key={extra_key.upper()}", player, live_count)
@@ -7401,6 +7428,7 @@ class AutoBot:
         map_id: str | None
         capture_epoch: int | None
         edge_used: bool = False
+        stationary_until: float | None = None
 
     def _smart_attack_ready_at(self):
         if self.attack_pattern == "normal" and self.normal_attack_interval is not None:
@@ -19716,7 +19744,8 @@ class App:
                     self.bot.set_vision(None)
                 r = self.bot.update()
                 if self.vision_panel is not None:
-                    self.vision_panel.set_stationary_directional_combat(self.bot._stationary_directional_combat())
+                    expires_at = self.bot._stationary_directional_combat()
+                    self.vision_panel.set_stationary_directional_combat(expires_at is not None, expires_at=expires_at)
                 attack = getattr(self.bot, "_monster_attack", None)
                 if self.vision_panel is not None and attack is not None:
                     self.vision_panel.report_monster_attack(attack)

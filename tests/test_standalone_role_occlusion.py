@@ -330,14 +330,77 @@ class StandaloneRoleOcclusionTests(TestCase):
         self.packet["observed"] = False
 
     def _jitter_observation(self, now, offsets, *, camera_x=28., screen=None, direction=0, combat=True,
-                            confirmed_map_id=None):
+                            confirmed_map_id=None, directional=False):
         points = tuple((stamp, (200. + dx * 16., 300. + dy * 11.4)) for stamp, dx, dy in offsets)
         self.world_context["world"] = points[-1][1]
         wx, wy = points[-1][1]
         self.world_prior.update(recent_raw_world=points, camera_world=(camera_x, 161.),
                                 screen=screen or (wx - camera_x, wy - 161.))
-        return self.tracker.update(self.flash, now, map_id="1", stationary_symmetric_combat=combat,
-                                   direction=direction, confirmed_map_id=confirmed_map_id)
+        return self.tracker.update(self.flash, now, map_id="1", direction=direction,
+                                   stationary_symmetric_combat=combat and not directional,
+                                   stationary_directional_combat=combat and directional,
+                                   confirmed_map_id=confirmed_map_id)
+
+    def test_directional_jitter_holds_the_dated_pose_without_publishing_world_evidence(self):
+        self.tracker.geometry = SimpleNamespace(get=lambda _, data={"map_id": 1}: data, close=Mock())
+        self.packet["yellow"] = True
+        self._configure_combat_jitter()
+        anchor = self.tracker._stationary_world_anchor
+        cases = (
+            (10.14, [(10.04, 0., 0.), (10.14, 2., 1.)], 26.4, (True, False)),
+            (10.31, [(10.23, 0., 0.), (10.31, .2, 0.)], 10.6, (False, False)),
+            (10.549, [(10.48, 0., 0.), (10.549, .2, 0.)], 10.6, (False, False)),
+        )
+        for stamp, offsets, projection, moving in cases:
+            self.world_prior["yellow_moving"] = moving
+            hold = self._jitter_observation(stamp, offsets, screen=(FEET[0] + projection, FEET[1]),
+                                            confirmed_map_id="1", directional=True)
+            self.assertEqual(hold.estimate_diagnostic.reason, "stationary_anchor_hold")
+            self.assertEqual(hold.estimate_diagnostic.limit_s, .55)
+            self.assertEqual((hold.prediction_source, hold.last_bbox, hold.predicted_feet), ("held", BODY, FEET))
+            self.assertTrue(hold.directional_stationary_estimate)
+            self.assertIsNone(hold.world_prediction_age_s)
+            self.assertIsNone(hold.lost_stationary_owner)
+            self.assertIsNone(hold.minimap_world_sample)
+            self.assertIs(self.tracker._stationary_world_anchor, anchor)
+        expired = self._jitter_observation(10.551, [(10.551, .2, 0.)], confirmed_map_id="1", directional=True)
+        self.assertIsNone(expired.predicted_feet)
+        self.assertIsNone(expired.lost_stationary_owner)
+        self.assertIsNone(self.tracker._stationary_world_anchor)
+
+    def test_coherent_vertical_displacement_revokes_both_combat_anchors(self):
+        for directional in (False, True):
+            with self.subTest(directional=directional):
+                self.tracker.geometry = SimpleNamespace(get=lambda _, data={"map_id": 1}: data, close=Mock())
+                self.packet["yellow"] = True
+                self._configure_combat_jitter()
+                self.world_prior["yellow_moving"] = (False, True)
+                offsets = [(10.12, 0., 0.), (10.19, 0., .4), (10.25, 0., .9)]
+                displaced = self._jitter_observation(10.25, offsets, confirmed_map_id="1", directional=directional)
+                self.assertEqual(displaced.estimate_diagnostic.stationary_blocker, "minimap_vertical_motion")
+                self.assertIsNone(displaced.predicted_feet)
+                self.assertIsNone(displaced.lost_stationary_owner)
+                self.assertIsNone(self.tracker._stationary_world_anchor)
+                self.assertIsNone(self.tracker._settling_world_anchor)
+
+    def test_directional_jitter_cannot_restore_a_pose_revoked_by_movement(self):
+        self.tracker.geometry = SimpleNamespace(get=lambda _, data={"map_id": 1}: data, close=Mock())
+        self.packet["yellow"] = True
+        self._configure_combat_jitter()
+        self._jitter_observation(10.22, [(10.22, 0., 0.)], direction=1, confirmed_map_id="1", directional=True)
+        self.assertIsNone(self.tracker._stationary_world_anchor)
+        self.world_prior.update(stationary=(True, True), yellow_moving=(False, False))
+        unconfirmed = self._jitter_observation(10.33, [(10.33, 0., 0.)], confirmed_map_id="1", directional=True)
+        self.assertEqual(unconfirmed.estimate_diagnostic.stationary_blocker, "directional_stationary_anchor_unavailable")
+        self.assertIsNone(unconfirmed.predicted_feet)
+        self.assertFalse(unconfirmed.directional_stationary_estimate)
+        self.packet["observed"] = True
+        confirmed = self.tracker.update(self.frame, 10.36, map_id="1", confirmed_map_id="1")
+        self.assertEqual(confirmed.bbox, BODY)
+        self.packet["observed"] = False
+        restored = self._jitter_observation(10.61, [(10.61, 0., 0.)], confirmed_map_id="1", directional=True)
+        self.assertTrue(restored.directional_stationary_estimate)
+        self.assertEqual(restored.predicted_feet, FEET)
 
     def test_combat_jitter_tolerance_keeps_position_anchored_through_both_windows(self):
         camera_x = 51.
@@ -408,7 +471,7 @@ class StandaloneRoleOcclusionTests(TestCase):
                 self.assertIsNone(hold.minimap_world_sample)
                 self.assertIs(self.tracker._stationary_world_anchor, anchor)
 
-    def test_single_small_quantization_excursion_holds_but_consecutive_deviation_expires(self):
+    def test_two_vertical_quantization_samples_hold_but_sustained_deviation_does_not(self):
         self._configure_combat_jitter()
         anchor = self.tracker._stationary_world_anchor
         offsets = [(10.03, 0., 0.), (10.09, 0., 0.), (10.15, 0., 0.), (10.225, 0., 1.)]
@@ -420,11 +483,62 @@ class StandaloneRoleOcclusionTests(TestCase):
         self.assertIs(self.tracker._stationary_world_anchor, anchor)
 
         offsets.append((10.25, 0., 1.))
-        lost = self._jitter_observation(10.25, offsets, screen=(FEET[0] + 4., FEET[1] + 7.))
+        repeated = self._jitter_observation(10.25, offsets, screen=(FEET[0] + 4., FEET[1] + 7.))
+        self.assertEqual(repeated.estimate_diagnostic.reason, "stationary_anchor_hold")
+        self.assertEqual(repeated.predicted_feet, FEET)
+        self.assertIsNone(repeated.lost_stationary_owner)
+        self.assertIs(self.tracker._stationary_world_anchor, anchor)
+
+        offsets.append((10.28, 0., 1.))
+        lost = self._jitter_observation(10.28, offsets, screen=(FEET[0] + 4., FEET[1] + 7.))
         self.assertEqual(lost.estimate_diagnostic.reason, "minimap_motion_unverified")
         self.assertIsNone(lost.predicted_feet)
         self.assertIsNone(lost.lost_stationary_owner)
-        self.assertIsNone(self.tracker._stationary_world_anchor)
+        self.assertIs(self.tracker._stationary_world_anchor, anchor)
+
+    def test_raw_projection_above_proof_limit_keeps_the_original_anchor(self):
+        for blocked, dx, dy in ((True, 2., 1.), (False, -2., -2.)):
+            with self.subTest(blocked=blocked, dx=dx, dy=dy):
+                self._configure_combat_jitter()
+                anchor = self.tracker._stationary_world_anchor
+                if not blocked:
+                    self.world_prior.update(stationary=(True, True), yellow_moving=(False, False))
+
+                offsets = [(10.04, 0., 0.), (10.14, dx, dy)]
+                first = self._jitter_observation(10.14, offsets, screen=(FEET[0] + 26.4, FEET[1]))
+                self.assertEqual(first.estimate_diagnostic.reason, "stationary_anchor_hold")
+                self.assertEqual(first.predicted_feet, FEET)
+                self.assertIsNone(first.world_prediction_age_s)
+                self.assertIsNone(first.lost_stationary_owner)
+                self.assertIs(self.tracker._stationary_world_anchor, anchor)
+
+                later = self._jitter_observation(10.24, [(10.17, 0., 0.), (10.24, 0., 1.)],
+                                                 screen=(FEET[0] + 26.4, FEET[1]))
+                self.assertEqual(later.estimate_diagnostic.reason, "stationary_anchor_hold")
+                self.assertIsNone(later.lost_stationary_owner)
+                self.assertIs(self.tracker._stationary_world_anchor, anchor)
+
+    def test_retained_anchor_requires_new_world_proof_to_supply_lost_position(self):
+        self._configure_combat_jitter()
+        anchor = self.tracker._stationary_world_anchor
+        for stamp in (10.22, 10.34, 10.48):
+            result = self._jitter_observation(stamp, [(stamp - .08, 0., 0.), (stamp, 0., 1.)],
+                                              screen=(FEET[0] + 26.4, FEET[1]))
+            self.assertEqual(result.estimate_diagnostic.reason, "stationary_anchor_hold")
+            self.assertIsNone(result.world_prediction_age_s)
+            self.assertIsNone(result.lost_stationary_owner)
+            self.assertIs(self.tracker._stationary_world_anchor, anchor)
+
+        firm = self._jitter_observation(10.52, [(10.37, 0., 0.), (10.44, 0., 0.), (10.52, 0., 0.)])
+        self.assertEqual(firm.prediction_source, "world")
+        self.assertTrue(firm.estimate_diagnostic.stationary_jitter)
+        self.assertEqual(self.tracker._stationary_world_anchor[2], 10.52)
+        self.world_prior.update(stationary=(True, True), yellow_moving=(False, False))
+        lost = self._jitter_observation(10.56, [(10.56, 0., 0.)])
+        self.assertIsNone(lost.last_bbox)
+        self.assertEqual(lost.estimate_diagnostic.reason, "world_window_expired")
+        self.assertEqual(lost.lost_stationary_owner[0], BODY)
+        self.assertAlmostEqual(lost.lost_stationary_owner[1], .56)
 
     def test_transient_stationarity_hold_yields_to_freshly_verified_world_projection(self):
         self._configure_combat_jitter()

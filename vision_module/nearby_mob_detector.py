@@ -32,6 +32,7 @@ _GROUP_PREVIEW_RETRY = .14
 _WORLD_GROUP_CONFIDENCE = .75
 _WORLD_GROUP_ANCHOR_IOU = .65
 _WORLD_GROUP_SAMPLE_AGE = .25
+_TOMB_PREVIEW_REPORT_INTERVAL = 5.
 
 # CW client spawn roster for the excavation and Forgotten Hollow hunting maps.
 _REGIONAL_MONSTERS = {
@@ -228,6 +229,23 @@ def filter_avatar_copies(frame, player, reference, previous, monsters):
     return kept, tuple(copies)
 
 
+class _TombPreviewJob:
+    """Time a Tomb I group job without changing its result or waiting policy."""
+
+    def __init__(self, detect):
+        self.detect = detect
+        self.queued_at = time.perf_counter()
+        self.started_at = self.completed_at = None
+        self.retry_waited = False
+        self.retry_timeout_at = None
+
+    def __call__(self, scope, started, frame):
+        self.started_at = time.perf_counter()
+        result = self.detect(scope, started, frame)
+        self.completed_at = time.perf_counter()
+        return result
+
+
 class NearbyMobDetector:
     def __init__(self, model_path, log, *, regional_model_path=None, regional_gpu_device=None,
                  skeleton_model_path=None, tomb_group_model_path=None):
@@ -266,6 +284,9 @@ class NearbyMobDetector:
         self._preview_map = None
         self._preview_failed = False
         self._group_specialist_failed = False
+        self._tomb_preview_job = None
+        self._tomb_preview_timings = []
+        self._tomb_preview_report_at = 0.0
         self.group_review_pending = False
         self.group_preview_status = "unavailable"
         self._tomb_marks = ()
@@ -728,19 +749,51 @@ class NearbyMobDetector:
         future = self._preview_pending
         if future is None or (not future.done() and not timeout):
             return
+        job = self._tomb_preview_job
+        retry_wait = job is not None and timeout == _WORLD_GROUP_PREVIEW_RETRY_WAIT
+        if retry_wait:
+            job.retry_waited = True
         try:
             result = future.result(timeout=timeout)
         except Exception as error:
             if timeout and isinstance(error, TimeoutError):
+                if retry_wait:
+                    job.retry_timeout_at = time.perf_counter()
                 return
-            self._preview_pending = None
+            self._preview_pending = self._tomb_preview_job = None
             if self._preview_pending_epoch is self._preview_epoch:
                 self._preview_failed = True
                 self.log(f"古墓怪物预览补检失败：{error}")
             return
-        self._preview_pending = None
+        self._preview_pending = self._tomb_preview_job = None
         if self._preview_pending_epoch is self._preview_epoch and result[0] == scope:
             self._preview_sample = result
+            if job is not None and job.completed_at is not None:
+                collected_at = time.perf_counter()
+                retry_lateness = (job.completed_at - job.retry_timeout_at
+                                  if job.retry_timeout_at is not None else None)
+                self._tomb_preview_timings.append((
+                    job.started_at - job.queued_at, job.completed_at - job.started_at,
+                    collected_at - job.completed_at, job.retry_waited, retry_lateness,
+                ))
+
+    def _report_tomb_preview_timing(self, now):
+        samples = self._tomb_preview_timings
+        if not samples or now < self._tomb_preview_report_at:
+            return
+        self._tomb_preview_timings = []
+        self._tomb_preview_report_at = now + _TOMB_PREVIEW_REPORT_INTERVAL
+        latency_fields = []
+        for index, stage in enumerate(("queue", "worker", "collect")):
+            values = sorted(sample[index] * 1000 for sample in samples)
+            for percentile in (50, 95):
+                value = values[math.ceil(len(values) * percentile / 100) - 1]
+                latency_fields.append(f"{stage}_p{percentile}_ms={value:.1f}")
+        retry_lateness = [sample[4] for sample in samples if sample[4] is not None]
+        late_within_5ms = sum(0 < late <= .005 for late in retry_lateness)
+        self.log(f"[墓地补检耗时] jobs={len(samples)} {' '.join(latency_fields)} "
+                 f"retry_jobs={sum(sample[3] for sample in samples)} "
+                 f"retry_timeout_jobs={len(retry_lateness)} retry_late_within_5ms={late_within_5ms}")
 
     @staticmethod
     def _world_group_anchor(mob, confirmed, dying):
@@ -821,6 +874,9 @@ class NearbyMobDetector:
                 world_options = dict(world_confirmed=confirmed, world_dying=tuple(world_dying))
 
         self._poll_skeleton_preview(scope)
+        measure_timing = map_id == TOMB_I and group_model
+        if measure_timing:
+            self._report_tomb_preview_timing(now)
         if self._preview_failed:
             return ()
         current = self._preview_current_skeletons(
@@ -849,6 +905,8 @@ class NearbyMobDetector:
             elif world_options:
                 detect = partial(detect, **world_options)
             self._preview_pending_epoch = self._preview_epoch
+            if measure_timing:
+                self._tomb_preview_job = detect = _TombPreviewJob(detect)
             self._preview_pending = self._preview_executor.submit(detect, scope, now, frame)
             self._preview_pending_waited = False
             self._preview_next_at = now + _PREVIEW_INTERVAL
@@ -1143,7 +1201,7 @@ class NearbyMobDetector:
             self.group_review_pending = False
             self._preview_next_at = self._group_preview_next_at = 0.0
             if self._preview_pending is not None and self._preview_pending.cancel():
-                self._preview_pending = None
+                self._preview_pending = self._tomb_preview_job = None
         if self._pending is not None and self._pending.cancel():
             self._pending = None
 

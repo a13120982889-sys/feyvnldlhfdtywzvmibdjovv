@@ -6,9 +6,18 @@ from test_combat_handoff_simulation import CONTROLLER_CODE, Simulation, other
 
 
 class StationaryDirectionalCombatTests(unittest.TestCase):
-    def confirmed_contact(self):
+    def confirmed_contact(self, *, tap_accepted=True):
         sim = Simulation(9220)
         bot = sim.bot
+        tap = sim.keys.tap
+
+        def queue_attack(key):
+            if tap_accepted:
+                tap(key)
+                return sim.clock.now + .15
+            return None
+
+        sim.keys.tap = queue_attack
         bot.set_attack_pattern("normal", .12, .21)
         bot.SMART_ATTACK_TIMES = 1
         frame = {"map_id": "tomb", "timing": {"capture_epoch": 2}}
@@ -16,8 +25,8 @@ class StationaryDirectionalCombatTests(unittest.TestCase):
         sim.observe(other(sim.side), offset, frame_data=frame)
         self.assertFalse(bot._stationary_directional_combat())
         sim.observe(sim.side, offset, span=.19, frame_data=frame)
-        self.assertEqual(sim.keys.attacks, [sim.side])
-        self.assertTrue(bot._stationary_directional_combat())
+        self.assertEqual(sim.keys.attacks, [sim.side] if tap_accepted else [])
+        self.assertEqual(bool(bot._stationary_directional_combat()), tap_accepted)
         return sim, frame
 
     def test_normal_confirmed_contact_can_retain_position_through_short_occlusion(self):
@@ -28,6 +37,43 @@ class StationaryDirectionalCombatTests(unittest.TestCase):
         self.assertEqual(sim.keys.attacks, [sim.side])
         sim.advance(.38)
         self.assertFalse(sim.bot._stationary_directional_combat())
+
+    def test_position_lease_expiry_starts_at_the_queued_confirmed_attack(self):
+        sim, _ = self.confirmed_contact()
+        bot = sim.bot
+        contact = bot._directional_contact
+        deadline = contact.submitted_at + .75
+        bot._smart_prev_inrange = False
+        bot._smart_inrange_t = 0.
+        sim.advance(.60)
+        self.assertAlmostEqual(bot._stationary_directional_combat(), deadline)
+
+        bot._directional_world_repeat_used = True
+        player = bot._vision_player()
+        player.predicted = True
+        bot._submit_smart_attack(sim.clock.now, sim.mob_boxes(sim.sign * 42)[0], player, "", 1,
+                                 directional_followup=True)
+        self.assertIs(bot._directional_contact, contact)
+        self.assertAlmostEqual(bot._stationary_directional_combat(), deadline)
+        self.assertTrue(bot._directional_world_repeat_used)
+        sim.advance(.151)
+        self.assertIsNone(bot._stationary_directional_combat())
+
+    def test_rejected_tap_does_not_grant_a_position_lease(self):
+        sim, _ = self.confirmed_contact(tap_accepted=False)
+        self.assertIsNone(sim.bot._stationary_directional_combat())
+
+    def test_released_movement_needs_another_confirmed_attack(self):
+        sim, frame = self.confirmed_contact()
+        bot = sim.bot
+        sim.keys.hold("down")
+        self.assertIsNone(bot._stationary_directional_combat())
+        sim.keys.release("down")
+        sim.advance(.35)
+        self.assertIsNone(bot._stationary_directional_combat())
+        sim.observe(sim.side, sim.sign * 42, frame_data=frame)
+        self.assertEqual(sim.keys.attacks, [sim.side, sim.side])
+        self.assertAlmostEqual(bot._stationary_directional_combat(), sim.clock.now + .75)
 
     def test_navigation_or_changed_contact_revokes_stationary_lease(self):
         cases = ("moving", "new ack", "turn pending", "released turn", "climb", "jump", "different epoch",

@@ -1002,6 +1002,94 @@ class CombatHandoffSimulationTest(unittest.TestCase):
             self._observe_group_keyframe(sim, cast_at, elapsed, sequence, 46, face="left")
         self.assertEqual(sim.keys.direction_presses, ["left", "right"])
 
+    def test_confirmed_pair_after_bridge_restores_held_repeat_with_the_same_cooldown(self):
+        sim, pressed, cast_at = self._start_symmetric_group_on_route(gap=.5)
+        bot = sim.bot
+        logs = []
+        bot.log = logs.append
+        self._observe_group_keyframe(sim, cast_at, .71, 2, 68)
+        self.assertEqual(pressed, ["s", "s"])
+        self.assertFalse(bot._symmetric_evidence.armed)
+        deadline = bot._smart_tap_t
+        consumed_at = bot._symmetric_evidence.consumed_at
+        confirmed_pair = (-46, 42)
+        estimate = SimpleNamespace(bbox=None, predicted=True, locked=True,
+                                   last_confirmed_bbox=bot._vision["player"].bbox,
+                                   prediction_source="held", predicted_feet=(sim.player_x, sim.player_y + 56))
+
+        self._observe_group_keyframe(sim, cast_at, .95, 3, confirmed_pair)
+        self.assertTrue(bot._symmetric_evidence.armed)
+        self.assertTrue(bot._symmetric_evidence.bridge_used)
+        self.assertEqual(bot._smart_tap_t, deadline)
+        self.assertEqual(bot._symmetric_evidence.consumed_at, consumed_at)
+        self._observe_group_keyframe(sim, cast_at, 1.10, 4, confirmed_pair, owner=estimate, owner_state="held",
+                                     owner_age=.15)
+        self.assertEqual(pressed, ["s", "s"])
+
+        self._observe_group_keyframe(sim, cast_at, 1.27, 5, confirmed_pair)
+        # Two visible targets are insufficient when only one matches the confirmed pair.
+        self._observe_group_keyframe(sim, cast_at, 1.43, 6, (-46, 78), owner=estimate, owner_state="held",
+                                     owner_age=.16)
+        self.assertEqual(len(bot._symmetric_evidence.matched), 1)
+        self.assertEqual(pressed, ["s", "s"])
+
+        self._observe_group_keyframe(sim, cast_at, 1.47, 7, confirmed_pair, owner=estimate, owner_state="held",
+                                     owner_age=.20)
+        self.assertEqual(pressed, ["s", "s", "s"])
+        self.assertEqual(sum("evidence=single_bridge" in row for row in logs), 1)
+        self.assertTrue(bot._symmetric_evidence.bridge_used)
+
+    def test_bridge_rearm_requires_post_cast_confirmed_pair_without_death(self):
+        cases = (
+            ("buffered before cast", {"observed_at": .73}),
+            ("stale", {"observed_at": .50}),
+            ("old sequence", {"sequence": 2}),
+            ("only one live target", {"offsets": 42}),
+            ("different scope", {"scope": ("tomb-i", 2)}),
+            ("death detected", {"dying": 68}),
+            ("death observation unavailable", {"dying_supported": False}),
+            ("held owner", {"owner_state": "held", "player_status": "estimated"}),
+            ("world owner", {"owner_state": "world", "player_status": "estimated"}),
+        )
+        for label, options in cases:
+            with self.subTest(label=label):
+                sim, pressed, cast_at = self._start_symmetric_group_on_route(gap=.5)
+                self._observe_group_keyframe(sim, cast_at, .76, 2, 68, observed_at=.71, same_capture=True)
+                self.assertEqual(pressed, ["s", "s"])
+                self.assertFalse(sim.bot._symmetric_evidence.armed)
+                parameters = {"sequence": 3, "offsets": (-46, 42), **options}
+                self._observe_group_keyframe(sim, cast_at, .85, same_capture=True,
+                                             **parameters)
+                self.assertEqual(pressed, ["s", "s"])
+                self.assertFalse(sim.bot._symmetric_evidence.armed)
+                self.assertTrue(sim.bot._symmetric_evidence.bridge_used)
+
+    def test_bridge_rearm_requires_two_distinct_same_layer_in_range_targets(self):
+        for case in ("duplicate", "different layer", "out of range", "valid pair"):
+            with self.subTest(case=case):
+                sim, pressed, cast_at = self._start_symmetric_group_on_route(gap=.5)
+                bot = sim.bot
+                self._observe_group_keyframe(sim, cast_at, .76, 2, 68, observed_at=.71, same_capture=True)
+                self.assertEqual(pressed, ["s", "s"])
+                self.assertFalse(bot._symmetric_evidence.armed)
+
+                bot.attack_box_h = 400
+                first, second = sim.mob_boxes((-46, 42))
+                if case == "duplicate":
+                    second = first
+                elif case == "different layer":
+                    second = (*second[:2], second[2] + 105, *second[3:])
+                elif case == "out of range":
+                    second = (second[0], second[1] + 500, *second[2:])
+
+                sim.advance(.09)
+                packet = {**bot._vision["group_observation"], "capture_sequence": 3,
+                          "capture_ts": sim.clock.now, "captured_mono": sim.clock.now,
+                          "live_mobs": (first, second)}
+                bot._record_symmetric_keyframe(bot._symmetric_evidence, packet, sim.clock.now, 2)
+                self.assertEqual(bot._symmetric_evidence.armed, case == "valid pair")
+                self.assertTrue(bot._symmetric_evidence.bridge_used)
+
     def test_confirmed_multi_target_s_rearms_one_single_bridge(self):
         sim, pressed, cast_at = self._start_symmetric_group_on_route(gap=0.)
         logs = []

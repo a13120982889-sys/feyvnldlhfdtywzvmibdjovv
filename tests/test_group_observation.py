@@ -483,6 +483,24 @@ class GroupObservationTests(TestCase):
                     self.assertIsNone(panel.latest()["player"])
                     panel.frame_source, panel._nearby_map = old_source, old_context
 
+    def test_directional_lease_renewal_cannot_outlive_confirmed_attack_deadline(self):
+        panel = VisionPanel.__new__(VisionPanel)
+        panel._res_lock = Lock()
+        panel._group_attack = False
+        panel._nearby_map = ("010004134",)
+        panel.frame_source = object()
+        panel.role_movement_active = Mock(return_value=False)
+
+        with patch("vision_module.vision_panel.time.monotonic", return_value=20.) as monotonic:
+            panel.set_stationary_directional_combat(True, expires_at=20.10)
+            monotonic.return_value = 20.08
+            panel.set_stationary_directional_combat(True, expires_at=20.10)
+            self.assertTrue(panel._directional_stationary_lease_active(panel, 20.05))
+            monotonic.return_value = 20.10
+            self.assertFalse(panel._directional_stationary_lease_active(panel, 20.05))
+            panel.set_stationary_directional_combat(True, expires_at=20.10)
+            self.assertIsNone(panel._stationary_directional_combat_lease)
+
     def test_history_is_bounded_distinct_scoped_and_separate_from_latest_frame(self):
         panel = VisionPanel.__new__(VisionPanel)
         panel._res_lock = Lock()

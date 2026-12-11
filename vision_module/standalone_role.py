@@ -277,6 +277,15 @@ class StandaloneRoleTracker:
             return None
         return tuple((current - origin) / step for current, origin, step in zip(world, reference, steps))
 
+    @staticmethod
+    def _minimap_vertical_motion(anchor, history, step):
+        _, reference, anchor_stamp, _, _ = anchor
+        heights = [reference[1]]
+        heights.extend(world[1] for stamp, world in history if stamp > anchor_stamp)
+        travel = [abs(right - left) / step for left, right in zip(heights, heights[1:])]
+        net = abs(heights[-1] - heights[0]) / step
+        return net >= .75 and net >= .85 * sum(travel) and sum(delta > .125 for delta in travel) >= 2
+
     def _combat_jitter_projection(self, context, prior, now, native_stamp, trace, anchor):
         if anchor is None:
             trace["jitter_reject_reason"] = "anchor_missing"
@@ -409,22 +418,28 @@ class StandaloneRoleTracker:
         excursions = [index for index, (dx, dy) in enumerate(offsets)
                       if abs(dx) > horizontal_limit + 1e-6 or abs(dy) > _COMBAT_SETTLED_VERTICAL_PX + 1e-6]
         if excursions:
-            if not allow_nudge or len(excursions) != 1 or excursions[0] == 0:
+            if not allow_nudge:
                 return False
-            index = excursions[0]
-            # A lone quantization step can preserve the pose while the next
-            # sample resolves it. A repeated or unbounded deviation cannot.
-            if (max(map(abs, offsets[index])) > _COMBAT_OUTLIER_PX + 1e-6
-                    or any(abs(dx) > .5 + 1e-6 or abs(dy) > _COMBAT_SETTLED_VERTICAL_PX + 1e-6
-                           for other, (dx, dy) in enumerate(offsets) if other != index)):
-                return False
-            offsets[index] = offsets[index - 1]
+            slight_jitter = len(excursions) <= 2 and all(
+                abs(dx) <= horizontal_limit + 1e-6 and abs(dy) <= 1. + 1e-6 for dx, dy in offsets
+            )
+            if not slight_jitter:
+                # A single larger quantization step can preserve the display
+                # while the surrounding measurements remain near the anchor.
+                if len(excursions) != 1 or excursions[0] == 0:
+                    return False
+                index = excursions[0]
+                if (max(map(abs, offsets[index])) > _COMBAT_OUTLIER_PX + 1e-6
+                        or any(abs(dx) > .5 + 1e-6 or abs(dy) > _COMBAT_SETTLED_VERTICAL_PX + 1e-6
+                               for other, (dx, dy) in enumerate(offsets) if other != index)):
+                    return False
+                offsets[index] = offsets[index - 1]
         if allow_nudge:
-            horizontal = [dx for dx, _ in offsets]
-            steps_x = [abs(right - left) for left, right in zip(horizontal, horizontal[1:])]
-            net = abs(horizontal[-1] - horizontal[0])
-            if net >= 1. and net >= .85 * sum(steps_x) and sum(step > .125 for step in steps_x) >= 2:
-                return False
+            for axis, limit in zip(zip(*offsets), (1., .75)):
+                steps = [abs(right - left) for left, right in zip(axis, axis[1:])]
+                net = abs(axis[-1] - axis[0])
+                if net >= limit and net >= .85 * sum(steps) and sum(step > .125 for step in steps) >= 2:
+                    return False
         scale = PlayerCameraPrior._scale(context)
         projected = tuple(foot + (origin - current) * scale
                           for foot, origin, current in zip(anchor_feet, anchor_camera, camera))
@@ -432,7 +447,6 @@ class StandaloneRoleTracker:
 
     def _lost_stationary_owner(self, context, now, point, age, anchor_age, *, stationary_jitter=False):
         anchor = self._stationary_world_anchor
-        self._stationary_world_anchor = None
         if anchor is None or not 0 < age <= LOST_STATIONARY_S_MAX_AGE:
             return None
         basis, world, last_sample, anchor_camera, anchor_feet = anchor
@@ -475,8 +489,12 @@ class StandaloneRoleTracker:
             world_blocker = "minimap_world_stale_or_invalid"
 
         anchor = self._settling_world_anchor or self._stationary_world_anchor
-        if not world_blocker and anchor is not None and anchor[0] == (context["map_id"], context.get("world_basis")):
-            minimap_delta = self._minimap_pixel_offset(context["world"], anchor[1], context.get("steps", (1., 1.)))
+        minimap_reference = self._stationary_world_anchor or anchor
+        if (not world_blocker and minimap_reference is not None
+                and minimap_reference[0] == (context["map_id"], context.get("world_basis"))):
+            minimap_delta = self._minimap_pixel_offset(
+                context["world"], minimap_reference[1], context.get("steps", (1., 1.))
+            )
 
         raw_point = prior.get("screen")
         history = prior.get("recent_raw_world") or ()
@@ -544,6 +562,12 @@ class StandaloneRoleTracker:
             elif not prior.get("estimated") or not prior.get("anchored") or projection_delta is None:
                 world_blocker = "world_anchor_invalid"
 
+        if (not world_blocker and minimap_delta is not None and history
+                and stationary_blocker in ("", "minimap_motion_unverified", "stationarity_unverified")
+                and history[-1] == (context["observed_at"], tuple(context["world"]))
+                and self._minimap_vertical_motion(minimap_reference, history, context.get("steps", (1., 1.))[1])):
+            stationary_blocker = "minimap_vertical_motion"
+
         if stationary_symmetric_combat and not world_blocker and stationary_blocker in (
                 "", "minimap_motion_unverified", "stationarity_unverified"):
             jitter_projection = self._combat_jitter_projection(context, prior, now, native_stamp, trace, anchor)
@@ -573,20 +597,22 @@ class StandaloneRoleTracker:
                 trace["jitter_reject_reason"] = "jitter_projection_out_of_frame"
         if not world_blocker and not bounded(point):
             world_blocker = "world_projection_drift"
-        if directional:
-            if not (world_blocker or stationary_blocker) and projection_delta > _LOST_STATIONARY_MAX_SCREEN_SHIFT:
-                stationary_blocker = "directional_stationary_projection_drift"
-            if stationary_blocker or world_blocker:
-                max_age = _OCCLUSION_SECONDS
+        if directional and not (world_blocker or stationary_blocker) and projection_delta > _LOST_STATIONARY_MAX_SCREEN_SHIFT:
+            stationary_blocker = "directional_stationary_projection_drift"
 
-        hold_anchor = (
-            not directional and
-            stationary_blocker in ("minimap_motion_unverified", "stationarity_unverified")
-            and not world_blocker and age <= STATIONARY_WORLD_ESTIMATE_MAX_AGE
-            and projection_delta is not None and projection_delta <= _LOST_STATIONARY_MAX_SCREEN_SHIFT
-            and anchor_age is not None and 0 <= anchor_age <= STATIONARY_WORLD_ESTIMATE_MAX_AGE
-            and trace["jitter_reject_reason"] not in ("jitter_projection_drift", "jitter_projection_out_of_frame")
-            and self._can_hold_stationary_anchor(context, prior, now, measured_feet, allow_nudge=True)
+        confirmed_anchor = self._stationary_world_anchor
+        # Keep the dated reference through a weak sample. Only a verified
+        # projection can make it current again or supply a lost-position vote.
+        retain_anchor = (
+            confirmed_anchor is not None
+            and not world_blocker
+            and stationary_blocker in ("", "minimap_motion_unverified", "stationarity_unverified",
+                                       "directional_stationary_projection_drift")
+            and age <= STATIONARY_WORLD_ESTIMATE_MAX_AGE
+            and confirmed_anchor[0] == (context.get("map_id"), context.get("world_basis"))
+            and 0 < now - confirmed_anchor[2] <= STATIONARY_WORLD_ESTIMATE_MAX_AGE
+            and minimap_delta is not None
+            and all(math.isfinite(delta) and abs(delta) <= _COMBAT_OUTLIER_PX + 1e-6 for delta in minimap_delta)
         )
         lost_owner = None
         if (stationary_symmetric_combat and not stationary_blocker and not world_blocker
@@ -595,7 +621,7 @@ class StandaloneRoleTracker:
                                                      stationary_jitter=stationary_jitter)
             if lost_owner is not None:
                 trace["applied_projected_feet"] = tuple(point)
-        elif not hold_anchor:
+        if lost_owner is None and not retain_anchor:
             self._stationary_world_anchor = None
         # Retain the original reference while checking a small nudge. Pending
         # positions never qualify as lost-stationary attack evidence.
@@ -604,11 +630,22 @@ class StandaloneRoleTracker:
             self._settling_world_anchor = basis, reference, now, anchor_camera, anchor_feet
         else:
             self._settling_world_anchor = None
-        if hold_anchor and extended:
+        uncertain_projection = not stationary_jitter and projection_delta is not None and (
+            projection_delta > _LOST_STATIONARY_MAX_SCREEN_SHIFT
+        )
+        if (retain_anchor and lost_owner is None and in_frame(measured_feet)
+                and ((extended and stationary_blocker) or uncertain_projection)
+                and anchor_age is not None and 0 <= anchor_age <= STATIONARY_WORLD_ESTIMATE_MAX_AGE
+                and self._can_hold_stationary_anchor(context, prior, now, measured_feet, allow_nudge=True)):
             # Keep the confirmed pose without publishing world position proof.
             trace["applied_projected_feet"] = measured_feet
             return estimate("stationary_anchor_hold", **options, predicted_feet=measured_feet,
-                            prediction_source="held")
+                            prediction_source="held", directional_stationary_estimate=directional)
+        if directional:
+            if not (world_blocker or stationary_blocker) and age <= STATIONARY_WORLD_ESTIMATE_MAX_AGE and not retain_anchor:
+                stationary_blocker = "directional_stationary_anchor_unavailable"
+            if stationary_blocker or world_blocker:
+                max_age = _OCCLUSION_SECONDS
         if not age <= max_age:
             return estimate("short_window_expired" if max_age == _OCCLUSION_SECONDS else "world_window_expired",
                             lost_stationary_owner=lost_owner)
