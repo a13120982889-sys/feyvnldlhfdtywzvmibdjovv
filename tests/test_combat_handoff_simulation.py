@@ -997,6 +997,61 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         sim.observe("left", 46, span=.066)
         self.assertEqual(sim.keys.direction_presses, ["right", "left", "right"])
 
+    def test_normal_turn_uses_late_matching_pose_without_repressing(self):
+        sim = Simulation(9346)
+        bot = sim.bot
+        bot.set_attack_pattern("normal", .1, .2)
+        bot.SMART_NORMAL_TURN_HOLD_MIN = bot.SMART_NORMAL_TURN_HOLD_MAX = .10
+        messages = []
+        bot.log = messages.append
+        start = sim.clock.now
+        first_frame = {"capture_sequence": 1, "captured_mono": start, "capture_epoch": 4}
+        sim.observe("left", 46, timing=first_frame)
+
+        prior_frame = {"capture_sequence": 2, "captured_mono": start + .07, "capture_epoch": 4}
+        sim.observe("left", 46, span=.16, captured_at=start + .07, timing=prior_frame)
+        released_at = sim.clock.now
+        self.assertEqual(sim.keys.held, set())
+        self.assertEqual(sim.keys.direction_presses, ["right"])
+        self.assertFalse(sim.keys.attacks)
+        self.assertTrue(any("event=post_release_pose_wait" in row for row in messages))
+
+        sim.observe("right", 46, span=.05, captured_at=start + .07, timing=prior_frame)
+        self.assertFalse(sim.keys.attacks)
+        too_early = {"capture_sequence": 3, "captured_mono": released_at + .01, "capture_epoch": 4}
+        sim.observe("right", 46, span=.05, captured_at=released_at + .01, timing=too_early)
+        self.assertFalse(sim.keys.attacks)
+
+        new_frame = {"capture_sequence": 4, "captured_mono": released_at + .05, "capture_epoch": 4}
+        sim.observe("right", 46, span=.05, captured_at=released_at + .05, timing=new_frame)
+        self.assertEqual(sim.keys.attacks, ["right"])
+        self.assertEqual(sim.keys.direction_presses, ["right"])
+        rows = self._turn_lifecycle_records(messages)
+        self.assertEqual([r["request_id"] for r in rows if r["event"] == "verified"], ["1"])
+        self.assertTrue(any(r["event"] == "post_release_pose" and r["frame"] == "4" for r in rows))
+        self.assertFalse(any(r["event"] == "cancelled" for r in rows))
+
+    def test_normal_turn_during_post_release_recheck_still_blocks_unknown_or_changed_scope(self):
+        for changed_scope in (False, True):
+            with self.subTest(changed_scope=changed_scope):
+                sim = Simulation(9346)
+                bot = sim.bot
+                bot.set_attack_pattern("normal", .1, .2)
+                bot.SMART_NORMAL_TURN_HOLD_MIN = bot.SMART_NORMAL_TURN_HOLD_MAX = .10
+                messages = []
+                bot.log = messages.append
+                sim.observe("left", 46, timing={"capture_sequence": 1, "capture_epoch": 4})
+                sim.observe("left", 46, span=.15, timing={"capture_sequence": 2, "capture_epoch": 4})
+                sim.observe("right" if changed_scope else None, 46, span=.23,
+                            timing={"capture_sequence": 3, "capture_epoch": 5 if changed_scope else 4})
+                self.assertEqual(sim.keys.direction_presses, ["right"])
+                self.assertFalse(sim.keys.attacks)
+                self.assertEqual(sim.keys.held, set())
+                rows = self._turn_lifecycle_records(messages)
+                cancelled = [row for row in rows if row["event"] == "cancelled"]
+                self.assertEqual([row["reason"] for row in cancelled],
+                                 ["position_or_scope_changed" if changed_scope else "post_release_pose_unavailable"])
+
     def test_normal_turn_keeps_eligible_target_on_requested_side(self):
         sim = Simulation(9346)
         bot = sim.bot

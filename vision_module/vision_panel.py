@@ -48,6 +48,7 @@ ASSET_DIR = ASSET_ROOT / "assets"
 MONSTERS_JSON = ASSET_ROOT / "monsters.json"
 _PREVIEW_HANDOFF_SECONDS = .075
 _GROUP_DIAGNOSTIC_BOX_LIMIT = 8
+_PATROL_STOP_FRAME_MAX_AGE = .25
 
 
 class _GroupCandidateTrace:
@@ -624,6 +625,7 @@ class PlayerState:
     extended_world_estimate: bool = False
     directional_stationary_estimate: bool = False
     certified_stationary_world: bool = False
+    patrol_stop_feet: tuple[float, float] | None = None
     estimate_diagnostic: RoleEstimateDiagnostic | None = None
     lost_stationary_owner: tuple[tuple, float] | None = None
     world_prediction_limit_s: float = STATIONARY_WORLD_ESTIMATE_MAX_AGE
@@ -1643,7 +1645,7 @@ class VisionPanel:
         return (
             getattr(diagnostic, "reason", "") in (
                 "capture_not_new", "stationary_anchor_hold", "minimap_excursion_pending",
-                "moving_world_observation",
+                "moving_world_observation", "world_settling_hold", "actor_flow_hold",
             )
             or getattr(diagnostic, "stationary_blocker", "") == "minimap_outlier_pending"
         )
@@ -1697,6 +1699,7 @@ class VisionPanel:
                 extended_world_estimate=getattr(tracked, "extended_world_estimate", False),
                 directional_stationary_estimate=getattr(tracked, "directional_stationary_estimate", False),
                 certified_stationary_world=getattr(tracked, "certified_stationary_world", False),
+                patrol_stop_feet=getattr(tracked, "patrol_stop_feet", None),
                 estimate_diagnostic=estimate_diagnostic,
                 lost_stationary_owner=getattr(tracked, "lost_stationary_owner", None),
             )
@@ -1874,6 +1877,7 @@ class VisionPanel:
                     failed_reads = getattr(self, "_cap_fail_streak", 0)
                     self._cap_err=None
                     st=None; mobs=None
+                    template_ran = False
                     airborne_preview = ()
                     held_tomb_preview = ()
                     minimap_box = None
@@ -1884,6 +1888,7 @@ class VisionPanel:
                     group_hold_owner = None
                     group_trace = None
                     directional_candidates = ()
+                    patrol_stop_observation = None
                     recover_world_group = False
                     group_scope = ((id(source), id(context), sample.epoch, group_generation)
                                    if group_attack and sample is not None else None)
@@ -1924,6 +1929,10 @@ class VisionPanel:
                             f, detected, capture_mono, stream_epoch=sample.epoch if sample is not None else None)
                         provisional_role_frame = VisionPanel._is_provisional_role_frame(
                             getattr(st, "estimate_diagnostic", None))
+                        if (cw_yolo and sample is not None and self.yolo.inference_count > runs_before
+                                and getattr(st, "patrol_stop_feet", None) is not None):
+                            patrol_stop_observation = VisionPanel._patrol_stop_observation(
+                                self, sample, st, context[0], candidates)
                         if (not provisional_role_frame and group_attack and cw_yolo
                                 and context[0] == TOMB_I and sample is not None
                                 and self.yolo.inference_count > runs_before):
@@ -2122,6 +2131,7 @@ class VisionPanel:
                             else:
                                 attack_box = (self.attack_range_px, self.attack_box_h) if group_attack else None
                                 mobs = self.monster.detect(f, st, attack_box=attack_box)
+                                template_ran = True
                     else:
                         st = self._track_nameplate_player(
                             f, None, capture_mono, stream_epoch=sample.epoch if sample is not None else None)
@@ -2130,6 +2140,7 @@ class VisionPanel:
                         if not cw_yolo:
                             attack_box = (self.attack_range_px, self.attack_box_h) if group_attack else None
                             mobs = self.monster.detect(f, st, attack_box=attack_box)
+                            template_ran = True
                     yolo_ran = getattr(self.yolo, "inference_count", 0) > runs_before
                     if yolo_ran:
                         self.yolo_frame_count += 1
@@ -2265,8 +2276,14 @@ class VisionPanel:
                         self._result_group_review_pending = group_review_pending
                         self._result_group_hold_mobs = group_hold_mobs
                         self._result_group_observation_required = observation_required
+                        self._result_regular_monsters_current = (
+                            not provisional_role_frame and not observation_required and mobs is not None
+                            and (template_ran or (yolo_ran and getattr(self, "_yolo_hit", True)))
+                            and not (cw_yolo and use_full_frame_candidates
+                                     and getattr(self.yolo, "supports_dying_observation", False)))
                         if group_generation == getattr(self, "_group_observation_generation", 0):
                             self._result_directional_observation = directional_observation
+                            self._result_patrol_stop_observation = patrol_stop_observation
                         VisionPanel._publish_group_observation(self, group_scope, observation)
                         if (preview_scope is not None and observation is not None
                                 and observation["owner_state"] == "confirmed"):
@@ -2322,6 +2339,7 @@ class VisionPanel:
         self._group_observation_generation = getattr(self, "_group_observation_generation", 0) + 1
         self._result_group_observation = None
         self._result_directional_observation = None
+        self._result_patrol_stop_observation = None
         self._group_observations = ()
 
     def _publish_group_observation(self, scope, observation):
@@ -2446,6 +2464,55 @@ class VisionPanel:
             "live_mobs": tuple(candidates),
             "dying_mobs": tuple(self.yolo.dying_detections), "dying_supported": True,
             **({"certified_stationary_world": True, "owner_limit_s": state.world_prediction_limit_s} if certified else {}),
+        }
+
+    def _patrol_stop_observation(self, sample, state, map_id, candidates):
+        """Pair a validated current position with this frame's monsters for a patrol pause."""
+        if (not map_id or not state.locked or not state.predicted or state.bbox is not None
+                or not getattr(self.yolo, "supports_dying_observation", False)
+                or not 0 <= time.monotonic() - sample.captured_mono <= _PATROL_STOP_FRAME_MAX_AGE):
+            return None
+        diagnostic = state.estimate_diagnostic
+        position = state.prediction_source
+        feet = state.patrol_stop_feet
+        age = getattr(diagnostic, "lock_age_s", None)
+        limit = getattr(diagnostic, "limit_s", None)
+        reason = getattr(diagnostic, "reason", "")
+        if (position not in ("world", "held", "flow") or feet is None or feet != state.predicted_feet
+                or age is None or limit is None or not 0 < age <= limit <= 2.5
+                or reason not in (
+                    "world_prediction", "moving_world_observation", "world_settling_hold",
+                    "certified_stationary_world", "flash_hold", "optical_flow",
+                )):
+            return None
+        if reason == "certified_stationary_world" and VisionPanel._certified_world_owner(
+                state, sample, _PATROL_STOP_FRAME_MAX_AGE) is None:
+            return None
+        owner = VisionPanel._group_projected_bbox(state.last_confirmed_bbox, feet)
+        if owner is None:
+            return None
+        x, y, width, height = owner
+        frame_height, frame_width = sample.frame.shape[:2]
+        if not (0 <= x < x + width <= frame_width and 0 <= y < y + height <= frame_height):
+            return None
+        left, _, right, _ = attack_box_bounds(owner, self.attack_range_px, self.attack_box_h)
+        dying = tuple(self.yolo.dying_detections)
+        live = [mob for mob in candidates or () if len(mob) == 5 and mob[3] > 0 and mob[4] > 0
+                and left <= mob[1] + mob[3] * .5 <= right
+                and not any(_iou4(mob[1:5], dead[1:5]) >= .35 for dead in dying)]
+        live = VisionPanel._filter_regional_level(owner, live, frame_height)
+        if map_id == TOMB_I:
+            live = filter_tomb_scenery(sample.frame, live)
+            live = VisionPanel._remove_group_avatar(self, sample.frame, owner, live)
+            live = filter_tomb_group_duplicates(sample.frame, live)
+        live = VisionPanel._filter_monster_size(self, live)
+        if not live:
+            return None
+        return {
+            "map_id": map_id, "capture_epoch": sample.epoch, "capture_sequence": sample.sequence,
+            "capture_ts": sample.captured_at, "captured_mono": sample.captured_mono,
+            "owner_bbox": owner, "owner_age_s": 0., "visual_lock_age_s": age, "position_source": position,
+            "live_mobs": tuple(live), "dying_mobs": dying, "dying_supported": True,
         }
 
     @staticmethod
@@ -2953,6 +3020,10 @@ class VisionPanel:
             map_context = getattr(self, "_result_map", None) if current else None
             observation = getattr(self, "_result_group_observation", None) if current else None
             directional = getattr(self, "_result_directional_observation", None) if current else None
+            patrol_stop = getattr(self, "_result_patrol_stop_observation", None) if current else None
+            if (patrol_stop is not None
+                    and not 0 <= time.monotonic() - patrol_stop["captured_mono"] <= _PATROL_STOP_FRAME_MAX_AGE):
+                patrol_stop = None
             observations = getattr(self, "_group_observations", ()) if current else ()
             player = self.last_state if current else None
             estimate_diagnostic = getattr(player, "estimate_diagnostic", None)
@@ -3008,6 +3079,8 @@ class VisionPanel:
                     "role_estimate_diagnostic": estimate_diagnostic, "role_estimate_result": role_result,
                     "provisional_role_frame": provisional_role_frame,
                     "monsters": list(self.last_monsters) if current and not provisional_role_frame and not certified else [],
+                    "regular_monsters_current": (current and not provisional_role_frame and not certified
+                                                 and getattr(self, "_result_regular_monsters_current", False)),
                     "frame_ts": self.last_frame_ts, "capture_ts": self._last_capture_ts,
                     "map_id": map_context[0] if map_context else None,
                     "minimap_world_sample": getattr(player, "minimap_world_sample", None),
@@ -3020,6 +3093,7 @@ class VisionPanel:
                     "group_observation": dict(observation) if observation is not None else None,
                     "group_observations": tuple(map(dict, observations)),
                     "directional_observation": dict(directional) if directional is not None else None,
+                    "patrol_stop_observation": dict(patrol_stop) if patrol_stop is not None else None,
                     "roi": getattr(self, "_last_roi", None)}
 
     def latest_minimap_frame(self, source):

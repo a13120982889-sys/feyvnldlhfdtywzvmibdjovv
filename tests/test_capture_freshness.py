@@ -360,7 +360,61 @@ class CaptureConsumerTests(TestCase):
     def test_moving_world_projection_cannot_publish_combat_evidence_or_world_pose(self):
         self._assert_provisional_position_is_preview_only("moving_world_observation", "world")
 
-    def _assert_provisional_position_is_preview_only(self, reason, prediction_source):
+    def test_moving_world_projection_can_publish_only_a_current_patrol_stop(self):
+        self._assert_provisional_position_is_preview_only("moving_world_observation", "world", patrol_stop=True)
+
+    def test_world_settling_hold_cannot_publish_combat_evidence_or_world_pose(self):
+        self._assert_provisional_position_is_preview_only("world_settling_hold", "held")
+
+    def test_actor_flow_hold_cannot_publish_combat_evidence_world_pose_or_patrol_stop(self):
+        self._assert_provisional_position_is_preview_only("actor_flow_hold", "flow")
+
+    def test_patrol_stop_needs_verified_position_and_fresh_same_layer_target(self):
+        from vision_module.standalone_role import RoleEstimateDiagnostic
+        from vision_module.vision_panel import PlayerState, VisionPanel
+
+        capture = time.monotonic()
+        image = np.zeros((720, 1280, 3), dtype=np.uint8)
+        sample = frame_source.FrameSample(image, 32, 8, time.time(), capture, capture)
+        live = (.79, 725, 501, 30, 46)
+        another_floor = (.88, 730, 442, 30, 46)
+        predicted = (*live, "pred")
+        panel = VisionPanel.__new__(VisionPanel)
+        panel.cfg = {}
+        panel.attack_range_px, panel.attack_box_h = 280, 80
+        panel.yolo = SimpleNamespace(supports_dying_observation=True, dying_detections=())
+        for position, reason, age, limit in (
+            ("held", "flash_hold", .14, .20), ("flow", "optical_flow", .14, .20),
+            ("world", "certified_stationary_world", .70, 1.),
+        ):
+            with self.subTest(position=position):
+                certified = reason == "certified_stationary_world"
+                state = PlayerState(
+                    locked=True, predicted=True, prediction_source=position,
+                    last_confirmed_bbox=(635, 481, 50, 66), predicted_feet=(660, 547),
+                    patrol_stop_feet=(660, 547),
+                    certified_stationary_world=certified,
+                    minimap_world_sample=(capture, 190., 140.) if certified else None,
+                    world_prediction_age_s=age if certified else None, world_prediction_limit_s=limit,
+                    estimate_diagnostic=RoleEstimateDiagnostic(
+                        reason, lock_age_s=age, limit_s=limit,
+                        stationarity_trace={"direction": 0, "horizontal_moving": False, "confirmed_feet": (660, 547)},
+                    ),
+                )
+                packet = panel._patrol_stop_observation(sample, state, "010003068", [live, another_floor, predicted])
+                self.assertEqual(packet["position_source"], position)
+                self.assertEqual(packet["live_mobs"], (live,))
+                for unsafe in (replace(state, patrol_stop_feet=None), replace(state, predicted_feet=(660, 549)),
+                               replace(state, estimate_diagnostic=replace(state.estimate_diagnostic, reason="capture_not_new")),
+                               replace(state, estimate_diagnostic=replace(state.estimate_diagnostic, reason="minimap_excursion_pending")),
+                               replace(state, estimate_diagnostic=replace(state.estimate_diagnostic, lock_age_s=limit + .01))):
+                    self.assertIsNone(panel._patrol_stop_observation(sample, unsafe, "010003068", [live]))
+                self.assertIsNone(panel._patrol_stop_observation(sample, state, "010003068", [another_floor, predicted]))
+                if certified:
+                    self.assertIsNone(panel._directional_observation(sample, state, "010003068", [live],
+                                                                    check_level=False))
+
+    def _assert_provisional_position_is_preview_only(self, reason, prediction_source, *, patrol_stop=False):
         from vision_module.standalone_role import RoleEstimateDiagnostic
         from vision_module.vision_panel import PlayerState, VisionPanel
 
@@ -373,9 +427,10 @@ class CaptureConsumerTests(TestCase):
         state = PlayerState(
             locked=True, predicted=True, last_confirmed_bbox=confirmed_box,
             predicted_feet=(721, 576), prediction_source=prediction_source,
+            patrol_stop_feet=(721, 576) if patrol_stop else None,
             minimap_world_sample=(now, 100., 200.),
             world_prediction_age_s=.14 if prediction_source == "world" else None,
-            estimate_diagnostic=RoleEstimateDiagnostic(reason),
+            estimate_diagnostic=RoleEstimateDiagnostic(reason, lock_age_s=1.8, limit_s=2.5),
         )
         stop = Event()
         published = []
@@ -391,6 +446,7 @@ class CaptureConsumerTests(TestCase):
         detector = SimpleNamespace(
             cfg={}, has_self=True, loaded=True, available=True, inference_count=0,
             reset_overlap=Mock(), detect=detect, minimap_box=None, preview_monsters=rows,
+            supports_dying_observation=True, dying_detections=(rows[0],), player_candidates=(),
         )
         source = SimpleNamespace(
             wait_for_new_sample=lambda _: sample, sample_issue=lambda _: "", capture_issue=lambda: "",
@@ -429,6 +485,22 @@ class CaptureConsumerTests(TestCase):
         self.assertFalse(result["group_review_pending"])
         self.assertIsNone(result["directional_observation"])
         self.assertEqual(result["monsters"], [])
+        stop_packet = result["patrol_stop_observation"]
+        if patrol_stop:
+            self.assertEqual(stop_packet["owner_bbox"], confirmed_box)
+            self.assertEqual(stop_packet["capture_sequence"], sample.sequence)
+            self.assertEqual(stop_packet["capture_epoch"], sample.epoch)
+            self.assertEqual(stop_packet["map_id"], map_id)
+            self.assertEqual(stop_packet["live_mobs"], rows[1:])
+            self.assertEqual(stop_packet["dying_mobs"], rows[:1])
+            self.assertEqual(stop_packet["owner_age_s"], 0.)
+            self.assertEqual(stop_packet["visual_lock_age_s"], 1.8)
+            with patch("vision_module.vision_panel.time.monotonic", return_value=now + .251):
+                self.assertIsNone(VisionPanel.latest(panel)["patrol_stop_observation"])
+            panel._nearby_map = ("010003068",)
+            self.assertIsNone(VisionPanel.latest(panel)["patrol_stop_observation"])
+        else:
+            self.assertIsNone(stop_packet)
 
     def test_panel_withholds_previous_detection_until_new_source_publishes(self):
         methods = isolated_methods("vision_module/vision_panel.py", "VisionPanel",

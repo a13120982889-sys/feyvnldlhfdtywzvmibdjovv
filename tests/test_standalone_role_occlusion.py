@@ -64,7 +64,7 @@ class StandaloneRoleOcclusionTests(TestCase):
             packet["prior"].update(self.world_prior)
         return frame, packet
 
-    def _seed_world_screen_observation(self, *, stationary=False):
+    def _seed_world_screen_observation(self, *, stationary=False, prior_changes=None):
         maps = {map_id: {"map_id": int(map_id)} for map_id in ("1", "2")}
         self.tracker.geometry = SimpleNamespace(get=maps.get, close=Mock())
         self.world = 0.
@@ -72,6 +72,7 @@ class StandaloneRoleOcclusionTests(TestCase):
                                   horizontal_moving=not stationary)
         self.world_prior = dict(screen=FEET, anchor_age=0., source="background_flow",
                                 yellow_moving=(True, False))
+        self.world_prior.update(prior_changes or {})
         self.packet["camera_diagnostics"] = dict(flow_epoch=7, flow_valid=True, flow_at=9.95,
                                                   flow_offset=(10., 0.), flow_quality=.85)
         self.packet.update(yellow=True, observed=True)
@@ -97,26 +98,91 @@ class StandaloneRoleOcclusionTests(TestCase):
         return self.tracker.update(self.flash, now, map_id=map_id, confirmed_map_id=map_id,
                                    stream_epoch=stream_epoch, direction=direction, movement_active=movement_active)
 
-    def test_short_moving_world_projection_only_keeps_the_display_updated(self):
+    def test_moving_world_projection_keeps_display_and_stop_only_proof_for_two_and_a_half_seconds(self):
         self.assertEqual(self._seed_world_screen_observation().bbox, BODY)
-        for age, dx, camera_dx in ((.30, 80., -8.), (.58, 115., -40.), (1., 155., -25.)):
+        samples = ((.30, 80., -8.), (.58, 115., -40.), (1., 155., -25.), (1.25, 190., -65.),
+                   (1.55, 220., -105.), (1.82, 250., -140.), (2., 280., -165.),
+                   (2.28, 310., -195.), (2.50, 330., -205.))
+        for age, dx, camera_dx in samples:
             with self.subTest(age=age):
                 result = self._moving_world_observation(age, dx=dx, camera_dx=camera_dx)
                 self.assertEqual(result.prediction_source, "world")
                 self.assertEqual(result.predicted_feet, (FEET[0] + dx + camera_dx, FEET[1]))
                 self.assertEqual(result.last_bbox, BODY)
                 self.assertEqual(result.estimate_diagnostic.reason, "moving_world_observation")
-                self.assertEqual(result.estimate_diagnostic.limit_s, 1.)
+                self.assertEqual(result.estimate_diagnostic.limit_s, 2.5)
+                self.assertEqual(result.patrol_stop_feet, result.predicted_feet)
                 self.assertIsNone(result.bbox)
                 self.assertIsNone(result.feet)
                 self.assertIsNone(result.minimap_world_sample)
                 self.assertIsNone(result.world_prediction_age_s)
                 self.assertIsNone(result.lost_stationary_owner)
+                self.assertFalse(result.certified_stationary_world)
                 self.assertEqual(result.facing, "")
                 self.assertEqual(self.tracker.last_lock, 10.)
-        expired = self._moving_world_observation(1.01)
+        expired = self._moving_world_observation(2.501, dx=330., camera_dx=-205.)
         self.assertIsNone(expired.last_bbox)
         self.assertIsNone(expired.predicted_feet)
+        self.assertIsNone(expired.patrol_stop_feet)
+        self.assertIsNone(self.tracker._world_screen_anchor)
+
+    def test_moving_projection_under_mismatched_input_requires_coherent_same_layer_motion(self):
+        self.assertEqual(self._seed_world_screen_observation().bbox, BODY)
+        still_directional = self._moving_world_observation(.30, movement_active=False)
+        self.assertEqual(still_directional.estimate_diagnostic.reason, "moving_world_observation")
+        history = ((10.45, (294., 300.)), (10.50, (302., 300.)), (10.55, (310., 300.)))
+        measured_travel = self._moving_world_observation(.55, dx=110., camera_dx=-36., direction=0,
+            prior_changes={"recent_raw_world": history}, context_changes={"horizontal_moving": False})
+        self.assertEqual(measured_travel.estimate_diagnostic.reason, "moving_world_observation")
+        unchanged_dot = self._moving_world_observation(.72, dx=110., camera_dx=-36., direction=0)
+        self.assertIsNone(unchanged_dot.patrol_stop_feet)
+        self.assertIsNone(unchanged_dot.predicted_feet)
+
+    def test_confirmed_world_anchor_accepts_a_close_independent_older_fit_but_not_a_bad_fit(self):
+        for age, x_diff, expected in ((.11, 2., True), (.121, 2., False), (.11, 13., False)):
+            with self.subTest(age=age, x_diff=x_diff):
+                self.tracker.calibration_scope = None
+                confirmed = self._seed_world_screen_observation(prior_changes={
+                    "anchor_age": age, "screen": (FEET[0] + x_diff, FEET[1])})
+                self.assertEqual(confirmed.bbox, BODY)
+                estimated = self._moving_world_observation(.3, prior_changes={"anchor_age": .3 + age})
+                self.assertEqual(estimated.patrol_stop_feet is not None, expected)
+
+    def test_verified_moving_snapshot_survives_duplicate_without_refreshing_its_scope_or_proof(self):
+        with patch("vision_module.standalone_role.time.monotonic", return_value=50.) as clock:
+            self.assertEqual(self._seed_world_screen_observation().bbox, BODY)
+            for age, dx in ((.30, 60.), (.60, 90.), (.85, 110.), (1.1, 130.)):
+                fresh = self._moving_world_observation(age, dx=dx, camera_dx=-70.)
+            anchor, projection = self.tracker._world_screen_anchor, self.tracker._last_world_projection
+            clock.return_value = 50.03
+            duplicate = self.tracker.update(self.flash, 11.1, map_id="1", confirmed_map_id="1",
+                                            stream_epoch=14, direction=1, movement_active=True)
+            self.assertEqual(duplicate.estimate_diagnostic.reason, "capture_not_new")
+            self.assertEqual(duplicate.predicted_feet, fresh.predicted_feet)
+            self.assertIsNone(duplicate.patrol_stop_feet)
+            self.assertIsNone(duplicate.world_prediction_age_s)
+            self.assertIsNone(duplicate.lost_stationary_owner)
+            self.assertFalse(duplicate.certified_stationary_world)
+            self.assertIs(self.tracker._world_screen_anchor, anchor)
+            self.assertIs(self.tracker._last_world_projection, projection)
+            clock.return_value = 50.06
+            resumed = self._moving_world_observation(1.3, dx=140., camera_dx=-75.)
+        self.assertEqual(resumed.estimate_diagnostic.reason, "moving_world_observation")
+        self.assertEqual(resumed.patrol_stop_feet, resumed.predicted_feet)
+        self.assertEqual(self.tracker.last_lock, 10.)
+
+    def test_short_flash_hold_uses_current_aligned_world_only_to_certify_the_displayed_feet(self):
+        for camera_dx, expected in ((-4., FEET), (4., None)):
+            with self.subTest(camera_dx=camera_dx):
+                self.tracker.calibration_scope = None
+                seed = self._seed_world_screen_observation(stationary=True, prior_changes={"anchor_age": .11})
+                self.assertEqual(seed.bbox, BODY)
+                held = self._world_settling_observation(.15, camera_changes={"flow_quality": .85},
+                    dx=6., camera_dx=camera_dx, prior_changes={"estimated": True, "source": "background_flow",
+                        "anchor_age": .26})
+                self.assertEqual(held.estimate_diagnostic.reason, "flash_hold")
+                self.assertEqual(held.predicted_feet, FEET)
+                self.assertEqual(held.patrol_stop_feet, expected)
 
     def test_idle_projection_uses_the_same_display_only_path_before_visual_recovery(self):
         self.assertEqual(self._seed_world_screen_observation().bbox, BODY)
@@ -130,6 +196,125 @@ class StandaloneRoleOcclusionTests(TestCase):
         confirmed = self.tracker.update(self.frame, 10.50, map_id="1", confirmed_map_id="1", stream_epoch=14)
         self.assertEqual((confirmed.bbox, confirmed.feet), (BODY, FEET))
         self.assertEqual(confirmed.minimap_world_sample, (10.50, 202., 300.))
+
+    def _world_settling_observation(self, age, *, camera_changes=None, prior_changes=None,
+                                    context_changes=None, **kwargs):
+        prior = dict(estimated=False, source="flow_gap_hold", stationary=(False, True))
+        prior.update(prior_changes or {})
+        options = dict(dx=3., camera_dx=-2., direction=0, movement_active=False)
+        options.update(kwargs)
+        return self._moving_world_observation(
+            age, prior_changes=prior, camera_changes={"flow_quality": .49, **(camera_changes or {})},
+            context_changes={"horizontal_moving": False, **(context_changes or {})}, **options)
+
+    def test_world_settling_holds_for_a_short_shaky_prior_after_input_releases(self):
+        self.assertEqual(self._seed_world_screen_observation().bbox, BODY)
+        self._moving_world_observation(.15, dx=3., camera_dx=-2.)
+        for age in (.203, .312, .350):
+            with self.subTest(age=age):
+                held = self._world_settling_observation(age)
+                self.assertEqual(held.estimate_diagnostic.reason, "world_settling_hold")
+                self.assertEqual(held.estimate_diagnostic.world_blocker, "world_anchor_invalid")
+                self.assertEqual(held.estimate_diagnostic.limit_s, .35)
+                self.assertEqual(held.prediction_source, "held")
+                self.assertEqual(held.predicted_feet, FEET)
+                self.assertIsNone(held.patrol_stop_feet)
+                self.assertEqual(held.last_bbox, BODY)
+                self.assertIsNone(held.bbox)
+                self.assertIsNone(held.minimap_world_sample)
+                self.assertIsNone(held.world_prediction_age_s)
+                self.assertIsNone(held.lost_stationary_owner)
+                self.assertFalse(held.certified_stationary_world)
+                self.assertFalse(held.extended_world_estimate)
+                self.assertEqual(held.facing, "")
+                self.assertEqual(self.tracker.last_lock, 10.)
+        expired = self._world_settling_observation(.351)
+        self.assertEqual(expired.estimate_diagnostic.reason, "short_window_expired")
+        self.assertIsNone(expired.predicted_feet)
+        self.assertIsNone(expired.last_bbox)
+
+    def test_world_settling_stop_proof_requires_a_strong_current_camera_fit(self):
+        self.assertEqual(self._seed_world_screen_observation().bbox, BODY)
+        held = self._world_settling_observation(.30, camera_changes={"flow_quality": .85})
+        self.assertEqual(held.estimate_diagnostic.reason, "world_settling_hold")
+        self.assertEqual(held.patrol_stop_feet, held.predicted_feet)
+        self.assertEqual(held.predicted_feet, FEET)
+        self.assertFalse(held.certified_stationary_world)
+
+    def test_current_actor_flow_alone_gets_only_short_preview_grace(self):
+        translated = cv2.warpAffine(self.frame, np.float32(((1., 0., 5.), (0., 1., 1.))), (360, 240))
+        cases = (
+            ("direct actor flow without yellow", translated, .30, {}, {}, "actor_flow_hold"),
+            ("no yellow or actor flow", self.flash, .30, {}, {}, "short_window_expired"),
+            ("grace expired", translated, .351, {}, {}, "short_window_expired"),
+            ("possible jump input", translated, .30, {"movement_active": True}, {}, "short_window_expired"),
+            ("identity unresolved", translated, .30, {}, {"feature_identity_blocked": True}, "short_window_expired"),
+        )
+        for label, frame, age, input_state, overrides, reason in cases:
+            with self.subTest(case=label):
+                self.tracker.calibration_scope = None
+                self.packet.pop("feature_identity_blocked", None)
+                self.assertEqual(self._seed_world_screen_observation(stationary=True).bbox, BODY)
+                self.packet.update(observed=False, **overrides)
+                self.world = None
+                result = self.tracker.update(frame, 10. + age, map_id="1", confirmed_map_id="1",
+                                             stream_epoch=14, **input_state)
+                self.assertEqual(result.estimate_diagnostic.reason, reason)
+                self.assertIsNone(result.patrol_stop_feet)
+                self.assertIsNone(result.minimap_world_sample)
+                self.assertIsNone(result.lost_stationary_owner)
+                self.assertFalse(result.certified_stationary_world)
+                if reason == "actor_flow_hold":
+                    self.assertEqual(result.estimate_diagnostic.limit_s, .35)
+                    self.assertEqual(result.prediction_source, "flow")
+                    self.assertTrue(np.allclose(result.predicted_feet, (177., 140.), atol=.4))
+                else:
+                    self.assertIsNone(result.predicted_feet)
+
+    def test_single_yellow_hold_requires_stable_world_and_a_short_same_epoch_camera_gap(self):
+        cases = (
+            ("same world, briefly stale camera", {}, {}, "world_settling_hold"),
+            ("camera epoch reset", {"flow_epoch": 8}, {}, "short_window_expired"),
+            ("camera gap too late", {"flow_at": 10.02}, {}, "short_window_expired"),
+            ("camera had shifted", {"flow_offset": (30., 0.)}, {}, "short_window_expired"),
+            ("visible world displacement", {}, {"dx": 14.}, "short_window_expired"),
+        )
+        for label, camera, offsets, reason in cases:
+            with self.subTest(case=label):
+                self.tracker.calibration_scope = None
+                self.assertEqual(self._seed_world_screen_observation(stationary=True).bbox, BODY)
+                result = self._certified_stationary_observation(
+                    .30, camera_changes={"flow_at": 10.11, **camera}, **offsets)
+                self.assertEqual(result.estimate_diagnostic.reason, reason)
+                self.assertEqual(result.predicted_feet, FEET if reason == "world_settling_hold" else None)
+                self.assertIsNone(result.patrol_stop_feet)
+                self.assertFalse(result.certified_stationary_world)
+
+    def test_world_settling_rejects_lost_world_changed_scope_or_active_motion(self):
+        cases = (
+            ("horizontal input", dict(direction=1, movement_active=True)),
+            ("vertical input before displacement", dict(movement_active=True)),
+            ("minimap still indicates motion", dict(context_changes={"horizontal_moving": True})),
+            ("world unavailable", dict(world_available=False)),
+            ("world timestamp stale", dict(context_changes={"observed_at": 10.20})),
+            ("same-row displacement", dict(dx=15.)),
+            ("layer edge", dict(dy=7.)),
+            ("camera epoch changed", dict(camera_changes={"flow_epoch": 8})),
+            ("camera moved sharply", dict(camera_dx=12.)),
+            ("screen proposal left the near pose", dict(prior_changes={"screen": (208., 139.)})),
+            ("world basis changed", dict(context_changes={"world_basis": ("changed",)})),
+            ("map changed", dict(map_id="2")),
+            ("capture epoch changed", dict(stream_epoch=15)),
+            ("identity conflicting", dict(prior_changes={"conflicted": True})),
+        )
+        for name, arguments in cases:
+            with self.subTest(case=name):
+                self.tracker.calibration_scope = None
+                self.assertEqual(self._seed_world_screen_observation().bbox, BODY)
+                rejected = self._world_settling_observation(.29, **arguments)
+                self.assertNotEqual(rejected.estimate_diagnostic.reason, "world_settling_hold")
+                self.assertIsNone(rejected.predicted_feet)
+                self.assertIsNone(rejected.last_bbox)
 
     def test_moving_world_projection_requires_same_scope_fresh_camera_and_plausible_position(self):
         cases = (
@@ -196,6 +381,7 @@ class StandaloneRoleOcclusionTests(TestCase):
                 self.assertEqual(result.minimap_world_sample, (10. + age, 202., 300.))
                 self.assertAlmostEqual(result.world_prediction_age_s, age)
                 self.assertEqual(result.world_prediction_limit_s, 1.)
+                self.assertEqual(result.patrol_stop_feet, result.predicted_feet)
                 self.assertEqual(result.facing, "")
                 self.assertIsNone(result.bbox)
                 self.assertIsNone(result.feet)
@@ -204,7 +390,10 @@ class StandaloneRoleOcclusionTests(TestCase):
         expired = self._certified_stationary_observation(1.01)
         self.assertFalse(expired.certified_stationary_world)
         self.assertIsNone(expired.world_prediction_age_s)
-        self.assertIsNone(expired.predicted_feet)
+        self.assertIsNone(expired.minimap_world_sample)
+        self.assertIsNone(expired.lost_stationary_owner)
+        self.assertEqual(expired.estimate_diagnostic.reason, "moving_world_observation")
+        self.assertEqual(expired.patrol_stop_feet, expired.predicted_feet)
 
     def test_certified_stationary_world_revokes_uncertain_pose_without_refreshing_anchor(self):
         cases = (
@@ -264,7 +453,7 @@ class StandaloneRoleOcclusionTests(TestCase):
             self.assertIsNone(new_epoch.last_bbox)
             self.assertIsNone(new_epoch.predicted_feet)
 
-    def test_moving_duplicate_displays_last_frame_without_retaining_world_anchors(self):
+    def test_moving_duplicate_retains_dated_anchors_until_fresh_capture(self):
         for movement in ({"direction": 1}, {"movement_active": True}):
             with self.subTest(movement=movement):
                 with patch("vision_module.standalone_role.time.monotonic", return_value=50.) as wall:
@@ -282,8 +471,10 @@ class StandaloneRoleOcclusionTests(TestCase):
                     self.assertIsNone(held.world_prediction_age_s)
                     self.assertIsNone(held.lost_stationary_owner)
                     self.assertIsNone(held.minimap_world_sample)
-                    self.assertIsNone(self.tracker._stationary_world_anchor)
-                    self.assertIsNone(self.tracker._settling_world_anchor)
+                    self.assertIsNone(held.patrol_stop_feet)
+                    self.assertIs(self.tracker._stationary_world_anchor, anchor)
+                    self.assertIs(self.tracker._settling_world_anchor, anchor)
+                    self.assertTrue(self.tracker._stationary_anchor_revoked)
                     self.assertEqual((self.tracker.last_capture, self.tracker.last_lock,
                                       self.tracker.last_capture_received), (10., 10., 50.))
 
@@ -292,6 +483,7 @@ class StandaloneRoleOcclusionTests(TestCase):
                     confirmed = self.tracker.update(self.frame, 10.04, map_id="1")
                     self.assertEqual(confirmed.bbox, BODY)
                     self.assertEqual(self.tracker._stationary_world_anchor[2], 10.04)
+                    self.assertFalse(self.tracker._stationary_anchor_revoked)
 
     def test_duplicate_grace_does_not_survive_real_time_stall(self):
         with patch("vision_module.standalone_role.time.monotonic", return_value=50.) as wall:

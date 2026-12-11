@@ -37,20 +37,22 @@ class CertifiedStationaryCombatTests(unittest.TestCase):
         self.assertEqual(len(self.presses), 1)
 
     def observe(self, elapsed, offsets, *, certified=True, confirmed=False, dead=(), age=None, delay=0.,
-                packet_certified=None, epoch=1, observed_epoch=None, provisional=False):
+                packet_certified=None, epoch=1, observed_epoch=None, provisional=False,
+                sequence_override=None, owner_shift=0.):
         self.sequence += 1
         sim = self.sim
         frame_at = self.cast + elapsed - delay
-        owner = (sim.player_x - 13, sim.player_y, 26, 56)
+        capture_sequence = self.sequence if sequence_override is None else sequence_override
+        owner = (sim.player_x - 13, sim.player_y + owner_shift, 26, 56)
         role = SimpleNamespace(
             bbox=owner, locked=True, predicted=not confirmed, prediction_source="" if confirmed else "world",
             face=sim.side if confirmed else None, face_score=1. if confirmed else 0.,
             face_margin=.3 if confirmed else 0., certified_stationary_world=certified,
             world_prediction_age_s=elapsed - delay, world_prediction_limit_s=1.,
-            predicted_feet=None if confirmed else (sim.player_x, sim.player_y + 56),
+            predicted_feet=None if confirmed else (sim.player_x, sim.player_y + 56 + owner_shift),
         )
         packet = {
-            "scope": ("map", epoch), "map_id": "map", "capture_epoch": epoch, "capture_sequence": self.sequence,
+            "scope": ("map", epoch), "map_id": "map", "capture_epoch": epoch, "capture_sequence": capture_sequence,
             "capture_ts": frame_at, "captured_mono": frame_at, "owner_bbox": owner,
             "owner_age_s": elapsed - delay if age is None else age, "owner_limit_s": 1.,
             "owner_state": "confirmed" if confirmed else "world",
@@ -64,7 +66,7 @@ class CertifiedStationaryCombatTests(unittest.TestCase):
         return sim.observe(role.face, offsets if confirmed else None, span=self.cast + elapsed - sim.clock.now,
                            captured_at=frame_at,
                            timing={"capture_epoch": epoch if observed_epoch is None else observed_epoch,
-                                   "capture_sequence": self.sequence, "captured_mono": frame_at},
+                                   "capture_sequence": capture_sequence, "captured_mono": frame_at},
                            frame_data={"player": role, "map_id": "map", observation: packet,
                                        "group_observation_required": self.group, "provisional_role_frame": provisional})
 
@@ -82,6 +84,65 @@ class CertifiedStationaryCombatTests(unittest.TestCase):
         self.assertEqual(self.sim.keys.direction_presses, [])
         self.observe(.98, self.offset)
         self.assertEqual(len(self.presses), 2)
+
+    def test_two_certified_repeats_need_separate_frames_and_keep_confirmed_contact(self):
+        self.start_combat()
+        bot = self.sim.bot
+        contact = bot._directional_contact
+        self.assertEqual(self.observe(.30, self.offset)["event"], "smart_attack")
+        self.assertEqual(self.observe(.55, self.offset)["event"], "smart_attack")
+        self.assertNotEqual(self.observe(.84, self.offset)["event"], "smart_attack")
+        self.assertEqual(self.presses, [bot.akey] * 3)
+        self.assertIs(bot._directional_contact, contact)
+        self.assertAlmostEqual(contact.stationary_until, self.cast + 1.)
+        self.assertEqual(contact.estimated_attempts, 2)
+        self.assertEqual(self.sim.keys.direction_presses, [])
+
+    def test_second_certified_repeat_rejects_duplicate_precapture_death_or_owner_change(self):
+        for case in ("duplicate sequence", "capture before first tap", "dying", "owner displaced", "target changed"):
+            with self.subTest(case=case):
+                self.start_combat()
+                self.sim.bot.normal_attack_interval = (.15, .15)
+                self.assertEqual(self.observe(.30, self.offset)["event"], "smart_attack")
+                offset = self.offset
+                options = {}
+                if case == "duplicate sequence":
+                    options["sequence_override"] = self.sequence
+                elif case == "capture before first tap":
+                    options["delay"] = .165
+                elif case == "dying":
+                    options["dead"] = offset
+                elif case == "owner displaced":
+                    options["owner_shift"] = 10.
+                elif case == "target changed":
+                    offset += self.sim.sign * 40
+                self.assertNotEqual(self.observe(.46, offset, **options)["event"], "smart_attack")
+                self.assertEqual(len(self.presses), 2)
+
+    def test_weak_and_certified_repeats_cannot_stack(self):
+        for first_certified in (False, True):
+            with self.subTest(first_certified=first_certified):
+                self.start_combat()
+                self.sim.bot.normal_attack_interval = (.14, .14)
+                first_at = .22 if first_certified else .15
+                if not first_certified:
+                    self.sim.bot._smart_burst_until = self.sim.bot._smart_tap_t = self.cast + .14
+                    self.sim.bot._normal_next_single_attack_at = self.cast + .14
+                self.assertEqual(self.observe(first_at, self.offset, certified=first_certified)["event"], "smart_attack")
+                self.assertNotEqual(self.observe(.40, self.offset, certified=not first_certified,
+                                                 age=None if not first_certified else .20)["event"], "smart_attack")
+                self.assertEqual(len(self.presses), 2)
+
+    def test_failed_first_certified_key_submission_cannot_grant_another(self):
+        self.start_combat()
+        bot = self.sim.bot
+        submit = self.sim.keys.tap
+        self.sim.keys.tap = lambda key: None
+        self.assertNotEqual(self.observe(.30, self.offset)["event"], "smart_attack")
+        self.assertIsNone(bot._directional_contact.certified_receipt)
+        self.sim.keys.tap = submit
+        self.assertNotEqual(self.observe(.85, self.offset)["event"], "smart_attack")
+        self.assertEqual(self.presses, [bot.akey])
 
     def test_certified_a_rejects_stale_moved_or_dead_evidence(self):
         for case in ("late detection", "expired anchor", "other target", "death", "input",

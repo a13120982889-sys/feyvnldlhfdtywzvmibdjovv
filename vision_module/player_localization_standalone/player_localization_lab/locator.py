@@ -73,8 +73,9 @@ def draw_predicted_feet(canvas, prior):
 
 
 class PlayerLocator:
-    _CANVAS_RECHECK_SECONDS = 1.0
-    _CANVAS_RECHECK_SCORE = .80
+    _CANVAS_RECHECK_SECONDS = 4.0
+    # A weak match can reuse the last verified box, but cannot renew its lease.
+    _CANVAS_RECHECK_SCORE = .77
 
     def __init__(self, assets, settings, cache_path=None):
         self.settings = dict(settings)

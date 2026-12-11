@@ -70,16 +70,21 @@ class StandaloneMinimapScaleTests(TestCase):
         self.assertEqual(locator._verified_minimap_canvas[1:], (box, 1.))
 
         noise = rng.normal(0, 1, artwork.shape)
-        for strength in np.arange(18., 28., .1):
-            softened = np.clip(artwork + noise * strength, 0, 255).astype(np.uint8)
-            current = game_frame(softened, 49)
-            score = locator._full_minimap_score(current, locator.geometry, box)
-            if .81 <= score < .82:
-                break
-        else:
-            self.fail('could not construct a 0.81x canvas sample')
+        def canvas_at_score(low, high):
+            for strength in np.arange(18., 34., .1):
+                softened = np.clip(artwork + noise * strength, 0, 255).astype(np.uint8)
+                current = game_frame(softened, 49)
+                score = locator._full_minimap_score(current, locator.geometry, box)
+                if low <= score < high:
+                    return current
+            self.fail(f'could not construct a canvas score in [{low}, {high})')
+
+        current = canvas_at_score(.771, .780)
         tracker.cached_inner_box = None
         tracker.find_minimap_inner_box.return_value = None
+        weak = canvas_at_score(.760, .769)
+        rejected, _ = locator._observe_minimap(weak, 1.25, capture_epoch=7)
+        self.assertIsNone(rejected.inner_box)
         recovered, recovered_geometry = locator._observe_minimap(current, 1.35, capture_epoch=7)
         self.assertEqual(recovered.inner_box, box)
         self.assertEqual(recovered.subpixel_pos, (49., 25.))
@@ -92,11 +97,21 @@ class StandaloneMinimapScaleTests(TestCase):
             result, _ = locator._observe_minimap(frame, 1.5, capture_epoch=7)
             self.assertIsNone(result.inner_box)
             self.assertFalse(result.is_detected)
-        expired, _ = locator._observe_minimap(current, 2.01, capture_epoch=7)
+        late, _ = locator._observe_minimap(current, 5., capture_epoch=7)
+        self.assertEqual(late.inner_box, box)
+        self.assertEqual(late.yellow_diagnostic["canvas_recheck_age_ms"], 4000)
+        self.assertEqual(locator._verified_minimap_canvas[2], 1.)
+        expired, _ = locator._observe_minimap(current, 5.001, capture_epoch=7)
         self.assertIsNone(expired.inner_box)
 
+        tracker.find_minimap_inner_box.return_value = box
+        locator._observe_minimap(game_frame(artwork, 45), 5.1, capture_epoch=7)
+        self.assertEqual(locator._verified_minimap_canvas[2], 5.1)
+        tracker.cached_inner_box = None
+        tracker.find_minimap_inner_box.return_value = None
+
         # Same pixels in a fresh capture session cannot borrow the prior proof.
-        new_epoch, _ = locator._observe_minimap(current, 1.6, capture_epoch=8)
+        new_epoch, _ = locator._observe_minimap(current, 5.2, capture_epoch=8)
         self.assertIsNone(new_epoch.inner_box)
         self.assertIsNone(locator._verified_minimap_canvas)
 
