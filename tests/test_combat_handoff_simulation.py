@@ -1816,6 +1816,79 @@ class CombatHandoffSimulationTest(unittest.TestCase):
                     sim.observe(sim.side, offset, span=.22)
                     self.assertEqual(sim.keys.attacks, [sim.side])
 
+    def test_normal_reentry_reuses_only_the_verified_turn_at_the_same_position(self):
+        outcomes = ("same pose", "same world", "new ack", "stale frame", "opposite pose",
+                    "opposite input", "crossed", "new map", "moved", "moved in world", "expired")
+        for outcome in outcomes:
+            with self.subTest(outcome=outcome):
+                sim = Simulation(9193)
+                bot = sim.bot
+                bot.set_attack_pattern("normal", .12, .21)
+                bot.SMART_ATTACK_TIMES = 1
+                bot.SMART_TURN_HOLD_MIN = bot.SMART_TURN_HOLD_MAX = .10
+                offset = sim.sign * 42
+                sim.observe(other(sim.side), offset)
+                ack_at = sim.keys.ack[1]
+                pose_data = {"map_id": "map"}
+                if outcome in ("same world", "moved in world"):
+                    pose_data["minimap_world_sample"] = (sim.clock.now + .12, 100, 200)
+                sim.observe(sim.side, offset, span=.12, frame_data=pose_data)
+                self.assertEqual(sim.keys.attacks, [sim.side])
+                bot._smart_exit(None)
+
+                elapsed = .90 if outcome == "expired" else .38
+                facing = sim.side
+                new_pose_data = {"map_id": "different" if outcome == "new map" else "map"}
+                if outcome in ("same world", "moved in world"):
+                    world_x = 102 if outcome == "same world" else 160
+                    new_pose_data["minimap_world_sample"] = (sim.clock.now + elapsed, world_x, 200)
+                    facing = None
+                if outcome == "new ack":
+                    sim.keys.ack = (sim.side, sim.clock.now + .25)
+                if outcome == "opposite input":
+                    sim.keys.held.add(other(sim.side))
+                if outcome == "opposite pose":
+                    facing = other(sim.side)
+                if outcome == "crossed":
+                    offset = -offset
+                if outcome in ("same world", "moved"):
+                    sim.player_x += 40
+                captured_at = ack_at + .01 if outcome == "stale frame" else None
+                sim.observe(facing, offset, span=elapsed, captured_at=captured_at, frame_data=new_pose_data)
+
+                ready = outcome in ("same pose", "same world")
+                self.assertEqual(sim.keys.attacks, [sim.side] * (2 if ready else 1))
+                self.assertEqual(sim.keys.direction_presses, [sim.side] if ready else [
+                    sim.side, other(sim.side) if outcome == "crossed" else sim.side,
+                ])
+
+    def test_normal_turn_pauses_on_brief_occlusion_until_a_verified_frame(self):
+        for acked in (False, True):
+            with self.subTest(acked=acked):
+                sim = Simulation(9195)
+                bot = sim.bot
+                bot.set_attack_pattern("normal", .12, .21)
+                sim.keys.auto_ack = False
+                offset = sim.sign * 42
+                sim.observe(other(sim.side), offset)
+                requested_at, _ = bot._smart_turn_request
+                sim.advance(.245)
+                if acked:
+                    sim.keys.ack = (sim.side, sim.clock.now)
+
+                sim.observe(None, offset, span=.02, predicted_player=True)
+                self.assertFalse(sim.keys.held & HORIZONTAL)
+                self.assertFalse(sim.keys.attacks)
+                self.assertEqual(bot._smart_released_turn is not None, acked)
+
+                sim.observe(sim.side, offset, span=.05, captured_at=requested_at + .265)
+                self.assertFalse(sim.keys.attacks)
+                self.assertEqual(sim.keys.held & HORIZONTAL, set() if acked else {sim.side})
+
+                sim.observe(sim.side, offset, span=.025)
+                self.assertEqual(sim.keys.attacks, [sim.side] if acked else [])
+                self.assertEqual(sim.keys.direction_presses, [sim.side] * (1 if acked else 2))
+
     def test_directional_attack_does_not_step_away_from_a_touching_monster(self):
         for side, offset in (("left", -12), ("right", 12)):
             with self.subTest(side=side):
