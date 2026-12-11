@@ -702,6 +702,15 @@ class PlayerLocalizer:
     def _uses_camera_prior(self):
         return (getattr(self, 'attack_config', None) or {}).get('player_localization_mode', 'legacy') == 'world_camera'
 
+    def _has_trusted_identity_anchor(self, context, now):
+        guard = self._minimap_player_guard
+        anchor = guard.anchor
+        return (PlayerCameraPrior.fresh(context, now)
+                and not guard.uncertain and guard.anchor_strong and anchor is not None
+                and anchor[2] == context.get('map_id')
+                and guard.anchor_basis == context.get('world_basis')
+                and guard.anchor_epoch == context.get('camera_epoch', 0))
+
 
     def _player_vote_accepted(self, screen, context, now, width):
         prior = getattr(self, '_player_camera_prior', None)
@@ -1023,7 +1032,6 @@ class PlayerLocalizer:
             if partial and self._player_vote_accepted(partial[0][:2], context, now, fw):
                 return self._commit_player_location(partial[0], context, fw)
         bgr_frame = frame if len(frame.shape) == 3 else cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
-        gray_frame = None  # 延迟按需加载，局部追踪时不执行昂贵的全屏转灰度，耗时仅 0.01ms
         strong_name_votes = []
         recovery_name_votes = []
         complete_glyph_votes = []
@@ -1037,6 +1045,10 @@ class PlayerLocalizer:
         recovered_location = False
         name_identity = getattr(self, 'nameplate_identity', None) if names_enabled else None
         has_text_identity = name_identity is not None and name_identity.gray is not None
+        camera_text_mode = self._uses_camera_prior() and has_text_identity
+        if camera_text_mode:
+            self.feature_identity.pending = None
+            self.feature_identity_blocked = False
         if names_enabled and not has_text_identity:self._name_diagnostics.note('pipeline','invalid_glyph_template')
         full_name_part = next((p for p in player_parts if p[0] == 'nametag_full'), None)
         identity_cache = {}
@@ -1045,6 +1057,7 @@ class PlayerLocalizer:
         # and final publish, but never cache evidence across frames/occlusions.
         costume_cache = {}
         feature_cache = {}
+        gray_rois = {}
         camera_packet = self._player_camera_prior.packet if self._uses_camera_prior() else None
         force_reacquire = getattr(self, '_force_visual_reacquire', False)
         self._force_visual_reacquire = False
@@ -1052,8 +1065,7 @@ class PlayerLocalizer:
                               and not self._minimap_player_guard.uncertain)
         # Bootstrap uncertainty can cover the whole 1080p screen. Never run
         # that expensive search in the yellow/camera update thread.
-        async_bootstrap = bool(self._uses_camera_prior() and has_text_identity
-                               and not trusted_camera and fw*fh>1000000)
+        async_bootstrap = bool(camera_text_mode and not trusted_camera and fw*fh>1000000)
 
         def _feature_bounds(rx1, ry1, rx2, ry2, template):
             if not trusted_camera:
@@ -1070,10 +1082,21 @@ class PlayerLocalizer:
                     min(rx2, int(np.ceil(px+off_x+tw/2+margin_x))),
                     min(ry2, int(np.ceil(py-off_y+margin_y))))
 
-        def _feature_scores(gray, template, mask, bounds):
-            key = (tuple(bounds), id(template), id(mask))
+        def _gray_roi(bounds):
+            x1, y1, x2, y2 = bounds
+            if frame.ndim == 2:
+                return frame[y1:y2, x1:x2]
+            if bounds not in gray_rois:
+                gray_rois[bounds] = cv2.cvtColor(bgr_frame[y1:y2, x1:x2], cv2.COLOR_BGR2GRAY)
+            return gray_rois[bounds]
+
+        def _feature_scores(template, mask, bounds):
+            bounds = tuple(bounds)
+            key = (bounds, id(template), id(mask))
             if key not in feature_cache:
-                feature_cache[key] = self._match_player_feature(gray, template, mask)
+                scores = self._match_player_feature(_gray_roi(bounds), template, mask)
+                self.mask_player_match_scores(scores, bounds[:2], template.shape, player_exclusions)
+                feature_cache[key] = scores
             return feature_cache[key]
 
         def _name_identity_ok(pfx, pfy):
@@ -1352,17 +1375,17 @@ class PlayerLocalizer:
                 self._name_diagnostics.note('search','global_search_throttled')
             return global_text_votes
 
-        def _scan_roi(rx1, ry1, rx2, ry2, allow_early_exit: bool = True):
+        def _scan_roi(rx1, ry1, rx2, ry2):
             roi_bgr = bgr_frame[ry1:ry2, rx1:rx2]
             if roi_bgr.size == 0:
                 return []
-            roi_gray = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2GRAY) if len(roi_bgr.shape) == 3 else roi_bgr
             votes = []
             if has_text_identity and not (self._minimap_player_guard.anchor_strong
                                           and MinimapPlayerGuard.fresh(context,time.perf_counter())):
                 # Without yellow-backed identity, repeating decorative border
                 # scans cannot supply the missing glyphs and only wastes CPU.
                 return []
+            roi_gray = _gray_roi((rx1, ry1, rx2, ry2))
 
             # 1. 主力定位：优先以完整名牌做单模快速匹配 (Early-Exit)
             full_part = next((p for p in player_parts if p[0] == "nametag_full"), None)
@@ -1395,16 +1418,12 @@ class PlayerLocalizer:
                                     if x_error <= 16 and abs(pfy-foot_y) <= 16:
                                         strong_name_votes.append((pfx,pfy))
                             boost = 1.3 if c_ok else (1.1 if c_score >= self.player_feature_threshold else 1.0)
-                            if allow_early_exit and max_val >= 0.72:
+                            if max_val >= 0.72:
                                 return [(pfx, pfy, max_val * 1.5 * boost, pname)]
                             votes.append((pfx, pfy, max_val * 1.3 * boost, pname))
 
             # 2. 完整名牌受阻时，启动多部件空间分解联合投票
             for pname, tpl_bgr, tpl_g, off_x, off_y in player_parts:
-                if trusted_camera and has_text_identity:
-                    # Glyph search already tested complete/allowed broad partial
-                    # names. Decorative fragments add no independent identity.
-                    continue
                 if pname == "nametag_full" and votes:
                     continue
                 if tpl_g is None or tpl_g.shape[0] > roi_gray.shape[0] or tpl_g.shape[1] > roi_gray.shape[1]:
@@ -1458,7 +1477,7 @@ class PlayerLocalizer:
 
             # 3. 辅助兜底救援：当名牌被遮挡或未匹配到时，启动两段式特征挽救定位 (需开启两段式特征开关)
             if (not votes and self.two_stage_profile and getattr(self, "enable_two_stage_feature", True)
-                    and not (self._uses_camera_prior() and has_text_identity)):
+                    and not camera_text_mode):
                 f_r = self.two_stage_profile.get("feature_r_gray")
                 f_l = self.two_stage_profile.get("feature_l_gray")
                 f_r_mask = self.two_stage_profile.get("feature_r_mask")
@@ -1468,13 +1487,10 @@ class PlayerLocalizer:
                     feature_roi = bgr_frame[fy1:fy2, fx1:fx2]
                     if feature_roi.shape[0] < f_r.shape[0] or feature_roi.shape[1] < f_r.shape[1]:
                         return votes
-                    feature_gray = cv2.cvtColor(feature_roi, cv2.COLOR_BGR2GRAY)
                     feature_bounds = (fx1, fy1, fx2, fy2)
-                    res_r = _feature_scores(feature_gray, f_r, f_r_mask, feature_bounds)
-                    self.mask_player_match_scores(res_r, (fx1,fy1), f_r.shape, player_exclusions)
+                    res_r = _feature_scores(f_r, f_r_mask, feature_bounds)
                     _, v_r, _, loc_r = cv2.minMaxLoc(res_r)
-                    res_l = _feature_scores(feature_gray, f_l, f_l_mask, feature_bounds)
-                    self.mask_player_match_scores(res_l, (fx1,fy1), f_l.shape, player_exclusions)
+                    res_l = _feature_scores(f_l, f_l_mask, feature_bounds)
                     _, v_l, _, loc_l = cv2.minMaxLoc(res_l)
 
                     best_v = max(v_r, v_l)
@@ -1538,12 +1554,12 @@ class PlayerLocalizer:
                     x1=max(x1,round(px-dx-tw/2-48));x2=min(x2,round(px+dx+tw/2+48))
                     y1=max(y1,round(py-dy-th-24));y2=min(y2,round(py-dy+24))
                 if x2-x1<tw or y2-y1<th: continue
-                roi=cv2.cvtColor(bgr_frame[y1:y2,x1:x2],cv2.COLOR_BGR2GRAY)
                 bounds=[(x1,y1,x2,y2)]
-                if roi.size>200000:
+                if (x2-x1)*(y2-y1)>200000:
                     # Initial camera uncertainty can span most of the screen.
                     # Nominate on a cheap pyramid; verify ORIGINAL pixels only.
                     scale=.35
+                    roi = _gray_roi((x1, y1, x2, y2))
                     small=cv2.resize(roi,None,fx=scale,fy=scale,interpolation=cv2.INTER_AREA)
                     st=cv2.resize(tpl,None,fx=scale,fy=scale,interpolation=cv2.INTER_AREA)
                     sm=cv2.resize(mask,(st.shape[1],st.shape[0]),interpolation=cv2.INTER_NEAREST) if mask is not None else None
@@ -1558,12 +1574,9 @@ class PlayerLocalizer:
                         cv2.rectangle(coarse,(max(0,loc[0]-5),max(0,loc[1]-5)),(loc[0]+5,loc[1]+5),-1,-1)
                 for bounds_ in bounds:
                     ax,ay,bx,by=bounds_
-                    fine=roi if bounds_==(x1,y1,x2,y2) else cv2.cvtColor(bgr_frame[ay:by,ax:bx],cv2.COLOR_BGR2GRAY)
-                    if fine.shape[0]<th or fine.shape[1]<tw: continue
-                    scores=_feature_scores(fine,tpl,mask,bounds_)
-                    self.mask_player_match_scores(scores,(ax,ay),tpl.shape,player_exclusions)
+                    if by-ay<th or bx-ax<tw: continue
                     # Do not let one high-scoring wrong person hide runner-ups.
-                    working=scores.copy()
+                    working=_feature_scores(tpl,mask,bounds_).copy()
                     for _ in range(3):
                         _,v,_,loc=cv2.minMaxLoc(working)
                         if v<threshold: break
@@ -1573,8 +1586,6 @@ class PlayerLocalizer:
                             px=round(fx+tw/2+(-dx if facing=='right' else dx))
                             py=round(fy+th+profile['offset_from_feet_y'])
                             px,py=self.feature_identity.feature_feet((fx,fy,tw,th),facing,(px,py))
-                            if not self._point_excluded(px,py,'player'):
-                                identity_feature_candidates.append(dict(feet=(px,py),score=float(v),bbox=(fx,fy,tw,th),facing=facing))
                             if (not camera_packet['anchored'] or self._player_vote_accepted((px,py),context,time.perf_counter(),fw)):
                                 candidates.append((px,py,float(v),(fx,fy,tw,th)))
                         cv2.rectangle(working,(max(0,loc[0]-8),max(0,loc[1]-8)),(loc[0]+8,loc[1]+8),-1,-1)
@@ -1620,19 +1631,15 @@ class PlayerLocalizer:
                     self._name_diagnostics.note('feature','feature_requires_identity_anchor',
                         reason_detail='A shared costume cannot bootstrap identity without readable saved glyphs.')
                 return []
-            guard = self._minimap_player_guard
             now = time.perf_counter()
-            if (not PlayerCameraPrior.fresh(context, now) or not camera_packet.get('anchored')
-                    or camera_packet.get('conflicted') or guard.uncertain
-                    or not guard.anchor_strong or guard.anchor is None
-                    or guard.anchor[2] != context.get('map_id')
-                    or guard.anchor_basis != context.get('world_basis')
-                    or guard.anchor_epoch != context.get('camera_epoch', 0)):
+            if (not self._has_trusted_identity_anchor(context, now)
+                    or not camera_packet.get('anchored') or camera_packet.get('conflicted')):
                 self._name_diagnostics.note('feature', 'feature_continuity_untrusted')
                 return []
             px0, py0 = camera_packet['screen']
             tolerance = tuple(min(24., max(12., 3*float(s))) for s in camera_packet['sigma'])
-            threshold = max(.85, self.player_feature_threshold)
+            threshold = max(.68, self.player_feature_threshold)
+            best_score = None
             candidates = []
             profile = self.two_stage_profile
             for facing, tag in (('right', 'r'), ('left', 'l')):
@@ -1641,13 +1648,14 @@ class PlayerLocalizer:
                 th, tw = tpl.shape
                 x1,y1,x2,y2 = _feature_bounds(rx1,ry1,rx2,ry2,tpl)
                 if x2-x1 < tw or y2-y1 < th: continue
-                gray = cv2.cvtColor(bgr_frame[y1:y2,x1:x2],cv2.COLOR_BGR2GRAY)
-                scores = _feature_scores(gray,tpl,mask,(x1,y1,x2,y2))
-                self.mask_player_match_scores(scores,(x1,y1),tpl.shape,player_exclusions)
-                working = scores.copy()
+                working = _feature_scores(tpl, mask, (x1, y1, x2, y2)).copy()
                 for _ in range(3):
                     _,score,_,loc = cv2.minMaxLoc(working)
-                    if score < threshold-.05: break
+                    if not np.isfinite(score):
+                        break
+                    best_score = score if best_score is None else max(best_score, score)
+                    if score < threshold-.05:
+                        break
                     fx,fy = x1+loc[0],y1+loc[1]
                     dx = profile['offset_from_center_x']
                     px = round(fx+tw/2+(-dx if facing=='right' else dx))
@@ -1666,7 +1674,8 @@ class PlayerLocalizer:
                 if not any(abs(candidate[0]-c[0])<=8 and abs(candidate[1]-c[1])<=8 for c in unique):
                     unique.append(candidate)
             if not unique or unique[0][2] < threshold:
-                self._name_diagnostics.note('feature','feature_continuity_no_match',threshold=threshold)
+                self._name_diagnostics.note('feature','feature_continuity_no_match',threshold=threshold,
+                    best_score=best_score,best_eligible_score=unique[0][2] if unique else None)
                 return []
             if len(unique)>1 and unique[0][2]-unique[1][2] < .05:
                 self._name_diagnostics.note('feature','feature_continuity_ambiguous',
@@ -1687,15 +1696,13 @@ class PlayerLocalizer:
             if not (features_enabled and self.enable_two_stage_feature and self.two_stage_profile):return
             x1,y1,x2,y2=bounds
             if (x2-x1)*(y2-y1)>300000:return  # Never reintroduce a synchronous full scan.
-            gray=cv2.cvtColor(bgr_frame[y1:y2,x1:x2],cv2.COLOR_BGR2GRAY)
             profile=self.two_stage_profile
             for facing,tag in (('right','r'),('left','l')):
                 tpl=profile.get('feature_'+tag+'_gray');mask=profile.get('feature_'+tag+'_mask')
                 if tpl is None:continue
                 th,tw=tpl.shape
                 if x2-x1<tw or y2-y1<th:continue
-                scores=_feature_scores(gray,tpl,mask,bounds).copy()
-                self.mask_player_match_scores(scores,(x1,y1),tpl.shape,player_exclusions)
+                scores=_feature_scores(tpl,mask,bounds).copy()
                 for _ in range(3):
                     _,score,_,loc=cv2.minMaxLoc(scores)
                     if score<max(.85,self.player_feature_threshold):break
@@ -1717,9 +1724,9 @@ class PlayerLocalizer:
             continuity_votes = _continue_feature(rx1,ry1,rx2,ry2)
             if continuity_votes:
                 return continuity_votes
-            if identity_only:
+            if identity_only or (camera_text_mode and trusted_camera):
                 return []
-            if self._uses_camera_prior() and has_text_identity and (rx2-rx1)*(ry2-ry1)>300000:
+            if camera_text_mode and (rx2-rx1)*(ry2-ry1)>300000:
                 self._name_diagnostics.note('search','decorative_global_scan_skipped')
                 return []
             result = []
@@ -1826,7 +1833,7 @@ class PlayerLocalizer:
                             votes = retry_votes
                         else:
                             rejected_local_votes.extend(retry_votes)
-                    elif self._uses_camera_prior() and PlayerCameraPrior.fresh(context,now_t):
+                    elif not has_text_identity and self._uses_camera_prior() and PlayerCameraPrior.fresh(context,now_t):
                         previous_candidates = len(identity_feature_candidates)
                         _scan_identity_features(bounds)
                         reacquire_features = {(candidate['feet'], candidate['bbox'])
@@ -1882,7 +1889,7 @@ class PlayerLocalizer:
                     roi_bgr = bgr_frame[ay:ay + ah, ax:ax + aw]
                     if roi_bgr.size == 0:
                         continue
-                    roi_gray = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2GRAY) if len(roi_bgr.shape) == 3 else roi_bgr
+                    roi_gray = _gray_roi((ax, ay, ax + aw, ay + ah))
                     s_gray = cv2.resize(roi_gray, (0, 0), fx=p_scale, fy=p_scale, interpolation=cv2.INTER_AREA)
                     if s_tpl.shape[0] >= s_gray.shape[0] or s_tpl.shape[1] >= s_gray.shape[1]:
                         continue
@@ -1928,13 +1935,13 @@ class PlayerLocalizer:
 
         # 3. 若名字牌被完全遮挡（如梯子、绳索、伤害数字），尝试用服饰/魔法帽在局部追踪窗口内挽救定位
         if (not votes and self.costume_template_gray is not None and has_recent_pos
-                and not (self._uses_camera_prior() and has_text_identity)
+                and not camera_text_mode
                 and not (trusted_camera and self.two_stage_profile)
                 and getattr(self, "enable_costume_verification", True) and getattr(self, "enable_two_stage_feature", True)):
             c_w, c_h = self.costume_size
             local_roi_bgr = bgr_frame[min_y:max_y, min_x:max_x]
             if local_roi_bgr.shape[0] >= c_h and local_roi_bgr.shape[1] >= c_w:
-                local_roi_gray = cv2.cvtColor(local_roi_bgr, cv2.COLOR_BGR2GRAY) if len(local_roi_bgr.shape) == 3 else local_roi_bgr
+                local_roi_gray = _gray_roi((min_x, min_y, max_x, max_y))
                 res_norm = self._match_player_feature(
                     local_roi_gray,
                     self.costume_template_gray,
@@ -1957,14 +1964,13 @@ class PlayerLocalizer:
                     pfy = int(round(min_y + hy + c_h + self.costume_feet_offset_y))
                     votes.append((pfx, pfy, best_v * 1.6, "costume_rescue"))
 
-        # Independent appearance/trajectory recovery. The old camera prior is
-        # NOT a hard veto and is corrected only AFTER identity confirmation.
-        if self._uses_camera_prior() and features_enabled and not force_reacquire and PlayerCameraPrior.fresh(context,time.perf_counter()):
+        # Appearance/trajectory evaluation is reserved for feature-only mode.
+        # A saved text identity uses the tighter anchored continuation gate.
+        if (not has_text_identity and self._uses_camera_prior() and features_enabled
+                and not force_reacquire and PlayerCameraPrior.fresh(context,time.perf_counter())):
             identity=self.feature_identity
             live_name=bool(votes and any('nametag' in v[3] and self._player_vote_accepted(v[:2],context,now_t,fw) for v in votes))
-            live_feature=bool(votes and any(v[3].startswith('two_stage_continuity_')
-                and self._player_vote_accepted(v[:2],context,now_t,fw) for v in votes))
-            if not has_text_identity and self.two_stage_profile:
+            if self.two_stage_profile:
                 # Feature-only ablation still uses the SAME identity policy;
                 # disabling name matching must not bypass pending confirmation.
                 profile=self.two_stage_profile
@@ -1978,15 +1984,12 @@ class PlayerLocalizer:
                     fy=round(v[1]-th-profile['offset_from_feet_y'])
                     identity_feature_candidates.append(dict(feet=v[:2],score=v[2]/1.8,bbox=(fx,fy,tw,th),facing=facing))
                 votes=[]
-            if not live_name and not live_feature:
+            if not live_name:
                 at=context.get('frame_at',now_t)
                 bounds=identity.search_roi(context,at,frame.shape)
                 if bounds and (identity.references or (identity.policy=='balanced' and not trusted_camera)):_scan_identity_features(bounds)
                 identity_prior=dict(self._player_camera_prior.packet or {})
-                guard=self._minimap_player_guard
-                identity_prior['identity_trusted']=bool(not guard.uncertain and guard.anchor_strong and guard.anchor
-                    and guard.anchor[2]==context.get('map_id') and guard.anchor_basis==context.get('world_basis')
-                    and guard.anchor_epoch==context.get('camera_epoch',0))
+                identity_prior['identity_trusted'] = self._has_trusted_identity_anchor(context, time.perf_counter())
                 self.last_feature_identity=identity.evaluate(identity_feature_candidates,bgr_frame,context,at,
                     self.player_feature_threshold,exclusions=player_exclusions,prior=identity_prior)
                 report=self.last_feature_identity
