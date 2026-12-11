@@ -1,0 +1,188 @@
+# 01-3分钟
+# Halcyon 墓地 I 实机日志，北京时间（UTC+8）
+# 采集窗口 2026-12-11 16:10:14.453 至 2026-12-11 16:13:13.091（178.638 秒，自启动延迟结束计）
+# 保留事件原有时间戳和诊断字段。公开副本屏蔽个人标识、连接信息与凭据。
+
+2026-12-11 16:10:14,453 - INFO - 🚀 启动延迟结束，开始巡航
+2026-12-11 16:10:14,588 - INFO - 👁️ 智能打怪：怪进入红框 ×1（目标在 right），准备攻击（本轮按 1 次）
+2026-12-11 16:10:14,962 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=864.0,435.5 live_count=1 player=confirmed estimated=0 frame=1275 age_ms=80 prediction=-
+2026-12-11 16:10:15,604 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=414.0,468.5 live_count=1 player=confirmed estimated=0 frame=1313 age_ms=86 prediction=-
+2026-12-11 16:10:16,749 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=730.0,474.5 live_count=1 player=confirmed estimated=0 frame=1381 age_ms=91 prediction=-
+2026-12-11 16:10:17,056 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=632.0,465.5 live_count=1 player=confirmed estimated=0 frame=1401 age_ms=64 prediction=-
+2026-12-11 16:10:17,969 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=539.5,472.0 live_count=1 player=confirmed estimated=0 frame=1455 age_ms=77 prediction=-
+2026-12-11 16:10:18,721 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=620.0,467.5 live_count=2 player=confirmed estimated=0 frame=1500 age_ms=76 prediction=-
+2026-12-11 16:10:19,551 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=624.0,474.0 live_count=2 player=confirmed estimated=0 frame=1550 age_ms=76 prediction=-
+2026-12-11 16:10:20,765 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=776.5,477.5 live_count=1 player=confirmed estimated=0 frame=1622 age_ms=83 prediction=-
+2026-12-11 16:10:22,907 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=596.5,471.0 live_count=1 player=confirmed estimated=0 frame=1750 age_ms=92 prediction=-
+2026-12-11 16:10:23,742 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=538.5,469.5 live_count=1 player=confirmed estimated=0 frame=1802 age_ms=60 prediction=-
+2026-12-11 16:10:24,488 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=539.0,473.0 live_count=1 player=confirmed estimated=0 frame=1845 age_ms=99 prediction=-
+2026-12-11 16:10:25,250 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=652.0,481.0 live_count=1 player=confirmed estimated=0 frame=1892 age_ms=57 prediction=-
+2026-12-11 16:10:27,515 - INFO - 🎮 跳下平台：先按住下 0.3 秒 -> 按跳 -> 保持到 0.5 秒松开
+2026-12-11 16:10:30,403 - INFO - ⚠️ 防卡死：黄点连续 3 秒活动范围只有 2 像素（>3 像素才算在动），启动防卡死状态
+2026-12-11 16:10:30,644 - INFO - 🦘 防卡死：朝巡航点向右跳跃 #1
+2026-12-11 16:10:31,280 - INFO - ✅ 防卡死脱困，横向移动 20px，交回智能巡航
+2026-12-11 16:10:32,911 - INFO - 👁️ 智能打怪：怪进入红框 ×1（目标在 right），准备攻击（本轮按 1 次）
+2026-12-11 16:10:32,928 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=873.0,630.0 live_count=1 player=confirmed estimated=0 frame=2350 age_ms=122 prediction=-
+2026-12-11 16:10:33,685 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=493.5,553.0 live_count=1 player=confirmed estimated=0 frame=2398 age_ms=71 prediction=-
+2026-12-11 16:10:34,504 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=542.0,549.5 live_count=2 player=confirmed estimated=0 frame=2447 age_ms=77 prediction=-
+2026-12-11 16:10:35,323 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=556.5,546.5 live_count=2 player=confirmed estimated=0 frame=2496 age_ms=81 prediction=-
+2026-12-11 16:10:36,223 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=616.5,547.5 live_count=2 player=confirmed estimated=0 frame=2550 age_ms=70 prediction=-
+2026-12-11 16:10:37,051 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=641.0,545.0 live_count=3 player=confirmed estimated=0 frame=2599 age_ms=86 prediction=-
+2026-12-11 16:10:37,958 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=477.5,553.5 live_count=1 player=confirmed estimated=0 frame=2655 age_ms=62 prediction=-
+2026-12-11 16:10:38,868 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=601.0,554.0 live_count=1 player=confirmed estimated=0 frame=2708 age_ms=88 prediction=-
+2026-12-11 16:10:39,983 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=808.0,551.0 live_count=2 player=confirmed estimated=0 frame=2776 age_ms=64 prediction=-
+2026-12-11 16:10:40,445 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=793.0,548.0 live_count=1 player=confirmed estimated=0 frame=2803 age_ms=80 prediction=-
+2026-12-11 16:10:41,507 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=863.0,553.5 live_count=1 player=confirmed estimated=0 frame=2868 age_ms=62 prediction=-
+2026-12-11 16:10:42,492 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=980.0,543.5 live_count=1 player=confirmed estimated=0 frame=2926 age_ms=65 prediction=-
+2026-12-11 16:10:43,272 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=934.0,552.5 live_count=1 player=confirmed estimated=0 frame=2974 age_ms=54 prediction=-
+2026-12-11 16:10:44,174 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=932.0,548.0 live_count=1 player=confirmed estimated=0 frame=3026 age_ms=90 prediction=-
+2026-12-11 16:10:44,995 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=822.5,541.0 live_count=1 player=confirmed estimated=0 frame=3077 age_ms=74 prediction=-
+2026-12-11 16:10:46,778 - INFO - 🎯 新目标航点 [0] (L0): (38, 133)
+2026-12-11 16:10:46,796 - INFO - ✅ 到达航点 (120, 133)（盲打关闭，继续巡航）
+2026-12-11 16:10:50,629 - INFO - 👁️ 智能打怪：怪进入红框 ×1（目标在 left），准备攻击（本轮按 1 次）
+2026-12-11 16:10:50,646 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=281.0,551.0 live_count=1 player=confirmed estimated=0 frame=3415 age_ms=93 prediction=-
+2026-12-11 16:10:51,543 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=507.0,548.0 live_count=1 player=confirmed estimated=0 frame=3469 age_ms=77 prediction=-
+2026-12-11 16:10:52,592 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=544.5,535.0 live_count=1 player=confirmed estimated=0 frame=3532 age_ms=74 prediction=-
+2026-12-11 16:10:53,927 - INFO - 👁️ 智能打怪：怪进入红框 ×1（目标在 right），准备攻击（本轮按 1 次）
+2026-12-11 16:10:56,926 - INFO - 👁️ 智能打怪：怪进入红框 ×1（目标在 left），准备攻击（本轮按 1 次）
+2026-12-11 16:10:56,942 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=310.5,546.0 live_count=1 player=confirmed estimated=0 frame=3793 age_ms=87 prediction=-
+2026-12-11 16:10:58,849 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=465.5,552.5 live_count=1 player=confirmed estimated=0 frame=3908 age_ms=69 prediction=-
+2026-12-11 16:10:59,749 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=427.5,542.0 live_count=1 player=confirmed estimated=0 frame=3963 age_ms=63 prediction=-
+2026-12-11 16:11:00,505 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=419.0,547.5 live_count=1 player=confirmed estimated=0 frame=4007 age_ms=75 prediction=-
+2026-12-11 16:11:01,482 - INFO - 🎯 新目标航点 [2] (L1): (70, 111)
+2026-12-11 16:11:01,496 - INFO - ✅ 到达航点 (38, 133)（盲打关闭，继续巡航）
+2026-12-11 16:11:04,101 - INFO - 👁️ 智能打怪：怪进入红框 ×1（目标在 left），准备攻击（本轮按 1 次）
+2026-12-11 16:11:04,499 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=348.0,547.5 live_count=1 player=confirmed estimated=0 frame=4247 age_ms=67 prediction=-
+2026-12-11 16:11:05,321 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=469.0,550.0 live_count=2 player=confirmed estimated=0 frame=4297 age_ms=68 prediction=-
+2026-12-11 16:11:06,162 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=559.0,544.5 live_count=1 player=confirmed estimated=0 frame=4346 age_ms=86 prediction=-
+2026-12-11 16:11:06,997 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=534.0,545.5 live_count=1 player=confirmed estimated=0 frame=4397 age_ms=62 prediction=-
+2026-12-11 16:11:07,830 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=501.0,550.0 live_count=1 player=confirmed estimated=0 frame=4447 age_ms=64 prediction=-
+2026-12-11 16:11:09,252 - INFO - 👁️ 智能打怪：怪进入红框 ×1（目标在 left），准备攻击（本轮按 1 次）
+2026-12-11 16:11:12,334 - INFO - 👁️ 智能打怪：怪进入红框 ×1（目标在 left），准备攻击（本轮按 1 次）
+2026-12-11 16:11:13,082 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=715.0,562.5 live_count=1 player=confirmed estimated=0 frame=4762 age_ms=69 prediction=-
+2026-12-11 16:11:14,683 - INFO - 🧗 进入爬绳(L1→L2 x=84)
+2026-12-11 16:11:17,958 - INFO - ✅ 爬到 L2（耗时 3.3s）
+2026-12-11 16:11:18,096 - INFO - 👁️ 智能打怪：怪进入红框 ×2（目标在 right），准备攻击（本轮按 1 次）
+2026-12-11 16:11:18,483 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=537.5,438.5 live_count=1 player=confirmed estimated=0 frame=5087 age_ms=57 prediction=-
+2026-12-11 16:11:19,547 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=629.0,459.5 live_count=2 player=confirmed estimated=0 frame=5151 age_ms=50 prediction=-
+2026-12-11 16:11:20,740 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=609.5,462.0 live_count=3 player=confirmed estimated=0 frame=5221 age_ms=84 prediction=-
+2026-12-11 16:11:21,572 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=585.5,468.0 live_count=1 player=confirmed estimated=0 frame=5271 age_ms=78 prediction=-
+2026-12-11 16:11:22,869 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=673.0,464.5 live_count=2 player=confirmed estimated=0 frame=5347 age_ms=104 prediction=-
+2026-12-11 16:11:23,695 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=715.0,469.0 live_count=4 player=confirmed estimated=0 frame=5399 age_ms=74 prediction=-
+2026-12-11 16:11:24,446 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=821.5,476.5 live_count=1 player=confirmed estimated=0 frame=5444 age_ms=77 prediction=-
+2026-12-11 16:11:25,215 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=808.5,480.0 live_count=1 player=confirmed estimated=0 frame=5490 age_ms=69 prediction=-
+2026-12-11 16:11:26,118 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=699.5,475.5 live_count=1 player=confirmed estimated=0 frame=5542 age_ms=103 prediction=-
+2026-12-11 16:11:26,883 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=696.0,474.0 live_count=1 player=confirmed estimated=0 frame=5591 age_ms=54 prediction=-
+2026-12-11 16:11:27,194 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=654.5,474.5 live_count=2 player=confirmed estimated=0 frame=5609 age_ms=72 prediction=-
+2026-12-11 16:11:28,107 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=755.5,467.0 live_count=1 player=confirmed estimated=0 frame=5663 age_ms=79 prediction=-
+2026-12-11 16:11:28,882 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=605.0,478.0 live_count=1 player=confirmed estimated=0 frame=5710 age_ms=66 prediction=-
+2026-12-11 16:11:29,861 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=605.0,471.5 live_count=1 player=confirmed estimated=0 frame=5768 age_ms=92 prediction=-
+2026-12-11 16:11:30,687 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=849.5,436.5 live_count=1 player=confirmed estimated=0 frame=5818 age_ms=76 prediction=-
+2026-12-11 16:11:31,438 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=770.0,482.0 live_count=1 player=confirmed estimated=0 frame=5862 age_ms=88 prediction=-
+2026-12-11 16:11:32,412 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=651.5,477.5 live_count=1 player=confirmed estimated=0 frame=5920 age_ms=92 prediction=-
+2026-12-11 16:11:33,172 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=570.0,478.5 live_count=2 player=confirmed estimated=0 frame=5966 age_ms=92 prediction=-
+2026-12-11 16:11:34,069 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=503.5,472.0 live_count=1 player=confirmed estimated=0 frame=6021 age_ms=78 prediction=-
+2026-12-11 16:11:35,062 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=577.5,467.0 live_count=1 player=confirmed estimated=0 frame=6080 age_ms=76 prediction=-
+2026-12-11 16:11:35,684 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=723.0,475.5 live_count=1 player=confirmed estimated=0 frame=6118 age_ms=58 prediction=-
+2026-12-11 16:11:36,511 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=651.5,480.5 live_count=1 player=confirmed estimated=0 frame=6167 age_ms=66 prediction=-
+2026-12-11 16:11:37,324 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=553.5,480.0 live_count=1 player=confirmed estimated=0 frame=6218 age_ms=38 prediction=-
+2026-12-11 16:11:38,142 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=463.0,480.0 live_count=1 player=confirmed estimated=0 frame=6265 age_ms=81 prediction=-
+2026-12-11 16:11:39,066 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=477.0,479.0 live_count=1 player=confirmed estimated=0 frame=6320 age_ms=67 prediction=-
+2026-12-11 16:11:39,837 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=491.0,471.5 live_count=2 player=confirmed estimated=0 frame=6368 age_ms=48 prediction=-
+2026-12-11 16:11:41,027 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=525.5,476.5 live_count=1 player=confirmed estimated=0 frame=6438 age_ms=73 prediction=-
+2026-12-11 16:11:41,997 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=513.0,468.5 live_count=1 player=confirmed estimated=0 frame=6495 age_ms=86 prediction=-
+2026-12-11 16:11:43,042 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=560.0,469.0 live_count=1 player=confirmed estimated=0 frame=6559 age_ms=66 prediction=-
+2026-12-11 16:11:43,718 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=818.0,477.0 live_count=1 player=confirmed estimated=0 frame=6600 age_ms=61 prediction=-
+2026-12-11 16:11:44,477 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=929.5,480.5 live_count=1 player=confirmed estimated=0 frame=6645 age_ms=67 prediction=-
+2026-12-11 16:11:45,998 - INFO - 🎯 新目标航点 [3] (L1): (91, 111)
+2026-12-11 16:11:46,012 - INFO - ✅ 到达航点 (70, 111)（盲打关闭，继续巡航）
+2026-12-11 16:11:46,895 - INFO - 👁️ 智能打怪：怪进入红框 ×1（目标在 right），准备攻击（本轮按 1 次）
+2026-12-11 16:11:46,913 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=929.5,473.5 live_count=1 player=confirmed estimated=0 frame=6790 age_ms=91 prediction=-
+2026-12-11 16:11:48,097 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=769.0,461.0 live_count=1 player=confirmed estimated=0 frame=6863 age_ms=61 prediction=-
+2026-12-11 16:11:48,857 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=758.0,483.5 live_count=1 player=confirmed estimated=0 frame=6908 age_ms=69 prediction=-
+2026-12-11 16:11:50,373 - INFO - 🎯 新目标航点 [1] (L0): (120, 133)
+2026-12-11 16:11:50,386 - INFO - ✅ 到达航点 (91, 111)（盲打关闭，继续巡航）
+2026-12-11 16:11:53,356 - INFO - 👁️ 智能打怪：怪进入红框 ×3（目标在 left），准备攻击（本轮按 1 次）
+2026-12-11 16:11:53,821 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=1003.0,567.0 live_count=3 player=confirmed estimated=0 frame=7204 age_ms=96 prediction=-
+2026-12-11 16:11:54,496 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=853.5,545.5 live_count=2 player=confirmed estimated=0 frame=7247 age_ms=64 prediction=-
+2026-12-11 16:11:55,331 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=856.5,543.5 live_count=3 player=confirmed estimated=0 frame=7296 age_ms=68 prediction=-
+2026-12-11 16:11:55,868 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=1049.5,547.0 live_count=3 player=confirmed estimated=0 frame=7329 age_ms=68 prediction=-
+2026-12-11 16:11:56,707 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=1071.0,547.0 live_count=2 player=confirmed estimated=0 frame=7380 age_ms=48 prediction=-
+2026-12-11 16:11:57,458 - INFO - ✨ 加Buff: t（每个停留1秒，共暂停1秒）
+2026-12-11 16:11:58,521 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=1151.0,545.0 live_count=1 player=confirmed estimated=0 frame=7489 age_ms=56 prediction=-
+2026-12-11 16:11:59,558 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=1181.0,544.5 live_count=2 player=confirmed estimated=0 frame=7550 age_ms=74 prediction=-
+2026-12-11 16:12:00,838 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=1025.0,547.0 live_count=1 player=confirmed estimated=0 frame=7628 age_ms=43 prediction=-
+2026-12-11 16:12:01,526 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=940.5,547.0 live_count=3 player=confirmed estimated=0 frame=7667 age_ms=87 prediction=-
+2026-12-11 16:12:02,437 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=950.5,547.5 live_count=3 player=confirmed estimated=0 frame=7722 age_ms=82 prediction=-
+2026-12-11 16:12:03,359 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=935.5,547.5 live_count=3 player=confirmed estimated=0 frame=7779 age_ms=46 prediction=-
+2026-12-11 16:12:04,196 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=939.0,553.0 live_count=4 player=confirmed estimated=0 frame=7829 age_ms=55 prediction=-
+2026-12-11 16:12:06,502 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=1092.5,550.5 live_count=3 player=confirmed estimated=0 frame=7967 age_ms=70 prediction=-
+2026-12-11 16:12:08,284 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=1038.0,550.5 live_count=3 player=confirmed estimated=0 frame=8074 age_ms=57 prediction=-
+2026-12-11 16:12:09,194 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=1004.5,552.0 live_count=1 player=confirmed estimated=0 frame=8130 age_ms=46 prediction=-
+2026-12-11 16:12:10,618 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=1189.0,547.0 live_count=2 player=confirmed estimated=0 frame=8214 age_ms=63 prediction=-
+2026-12-11 16:12:11,953 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=1111.0,545.5 live_count=2 player=confirmed estimated=0 frame=8295 age_ms=47 prediction=-
+2026-12-11 16:12:13,895 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=956.0,547.5 live_count=2 player=confirmed estimated=0 frame=8410 age_ms=70 prediction=-
+2026-12-11 16:12:14,664 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=712.0,554.5 live_count=1 player=confirmed estimated=0 frame=8457 age_ms=54 prediction=-
+2026-12-11 16:12:15,572 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=824.5,549.0 live_count=1 player=confirmed estimated=0 frame=8512 age_ms=46 prediction=-
+2026-12-11 16:12:16,326 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=1175.0,553.5 live_count=1 player=confirmed estimated=0 frame=8557 age_ms=58 prediction=-
+2026-12-11 16:12:17,242 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=1105.5,550.5 live_count=2 player=confirmed estimated=0 frame=8611 age_ms=70 prediction=-
+2026-12-11 16:12:18,077 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=1209.0,534.5 live_count=1 player=confirmed estimated=0 frame=8662 age_ms=51 prediction=-
+2026-12-11 16:12:18,909 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=1114.0,550.0 live_count=3 player=confirmed estimated=0 frame=8711 age_ms=70 prediction=-
+2026-12-11 16:12:19,675 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=1210.5,532.0 live_count=1 player=confirmed estimated=0 frame=8758 age_ms=51 prediction=-
+2026-12-11 16:12:20,881 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=1111.5,551.5 live_count=2 player=confirmed estimated=0 frame=8829 age_ms=68 prediction=-
+2026-12-11 16:12:22,315 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=1016.5,547.0 live_count=1 player=confirmed estimated=0 frame=8916 age_ms=58 prediction=-
+2026-12-11 16:12:23,516 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=968.5,544.0 live_count=2 player=confirmed estimated=0 frame=8987 age_ms=72 prediction=-
+2026-12-11 16:12:24,410 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=1147.5,552.5 live_count=1 player=confirmed estimated=0 frame=9041 age_ms=77 prediction=-
+2026-12-11 16:12:25,390 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=1085.0,523.0 live_count=1 player=confirmed estimated=0 frame=9099 age_ms=81 prediction=-
+2026-12-11 16:12:26,443 - INFO - 🎯 新目标航点 [0] (L0): (38, 133)
+2026-12-11 16:12:26,458 - INFO - ✅ 到达航点 (120, 133)（盲打关闭，继续巡航）
+2026-12-11 16:12:27,220 - INFO - 👁️ 智能打怪：怪进入红框 ×1（目标在 left），准备攻击（本轮按 1 次）
+2026-12-11 16:12:27,241 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=552.5,550.0 live_count=1 player=confirmed estimated=0 frame=9210 age_ms=91 prediction=-
+2026-12-11 16:12:28,077 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=668.0,552.5 live_count=1 player=confirmed estimated=0 frame=9261 age_ms=68 prediction=-
+2026-12-11 16:12:28,984 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=640.0,537.0 live_count=1 player=confirmed estimated=0 frame=9316 age_ms=58 prediction=-
+2026-12-11 16:12:29,810 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=685.0,550.5 live_count=1 player=confirmed estimated=0 frame=9366 age_ms=63 prediction=-
+2026-12-11 16:12:31,652 - INFO - 👁️ 智能打怪：怪进入红框 ×1（目标在 left），准备攻击（本轮按 1 次）
+2026-12-11 16:12:31,667 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=588.5,559.5 live_count=1 player=confirmed estimated=0 frame=9477 age_ms=70 prediction=-
+2026-12-11 16:12:33,145 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=361.5,565.5 live_count=1 player=confirmed estimated=0 frame=9564 age_ms=85 prediction=-
+2026-12-11 16:12:33,903 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=497.5,549.0 live_count=1 player=confirmed estimated=0 frame=9612 age_ms=46 prediction=-
+2026-12-11 16:12:36,672 - INFO - [打怪诊断] 人物确认超时，原地等待 live_count=NA player=lost estimated=0 frame=9777 age_ms=55 prediction=-
+2026-12-11 16:12:36,828 - INFO - [打怪诊断] 遮挡脱困，沿巡航方向轻移一次 live_count=NA player=lost estimated=0 frame=9788 age_ms=36 prediction=-side=left dot=(94,133) world=(240,91)
+2026-12-11 16:12:37,230 - INFO - [打怪诊断] 遮挡脱困后重新确认人物 live_count=NA player=confirmed estimated=0 frame=9809 age_ms=87 prediction=-
+2026-12-11 16:12:37,252 - INFO - 👁️ 智能打怪：怪进入红框 ×2（目标在 right），准备攻击（本轮按 1 次）
+2026-12-11 16:12:40,156 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=606.5,546.5 live_count=1 player=confirmed estimated=0 frame=9985 age_ms=89 prediction=-
+2026-12-11 16:12:40,986 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=538.5,552.0 live_count=1 player=confirmed estimated=0 frame=10036 age_ms=64 prediction=-
+2026-12-11 16:12:42,474 - INFO - 👁️ 智能打怪：怪进入红框 ×1（目标在 left），准备攻击（本轮按 1 次）
+2026-12-11 16:12:42,487 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=420.5,554.5 live_count=1 player=confirmed estimated=0 frame=10125 age_ms=93 prediction=-
+2026-12-11 16:12:43,464 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=601.0,545.5 live_count=1 player=confirmed estimated=0 frame=10185 age_ms=67 prediction=-
+2026-12-11 16:12:45,659 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=679.5,561.5 live_count=2 player=confirmed estimated=0 frame=10317 age_ms=51 prediction=-
+2026-12-11 16:12:46,858 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=779.0,564.0 live_count=2 player=confirmed estimated=0 frame=10389 age_ms=55 prediction=-
+2026-12-11 16:12:47,473 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=334.5,550.0 live_count=1 player=confirmed estimated=0 frame=10425 age_ms=69 prediction=-
+2026-12-11 16:12:48,444 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=369.5,546.0 live_count=2 player=confirmed estimated=0 frame=10483 age_ms=73 prediction=-
+2026-12-11 16:12:49,274 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=483.5,545.5 live_count=3 player=confirmed estimated=0 frame=10534 age_ms=57 prediction=-
+2026-12-11 16:12:50,022 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=588.5,545.0 live_count=3 player=confirmed estimated=0 frame=10579 age_ms=44 prediction=-
+2026-12-11 16:12:51,215 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=691.0,554.0 live_count=1 player=confirmed estimated=0 frame=10651 age_ms=46 prediction=-
+2026-12-11 16:12:51,605 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=739.5,550.0 live_count=3 player=confirmed estimated=0 frame=10673 age_ms=76 prediction=-
+2026-12-11 16:12:52,506 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=883.5,548.0 live_count=1 player=confirmed estimated=0 frame=10727 age_ms=68 prediction=-
+2026-12-11 16:12:53,408 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=825.5,550.0 live_count=2 player=confirmed estimated=0 frame=10781 age_ms=67 prediction=-
+2026-12-11 16:12:54,519 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=795.5,554.5 live_count=2 player=confirmed estimated=0 frame=10849 age_ms=53 prediction=-
+2026-12-11 16:12:55,506 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=674.0,562.0 live_count=4 player=confirmed estimated=0 frame=10907 age_ms=67 prediction=-
+2026-12-11 16:12:56,332 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=665.5,553.0 live_count=3 player=confirmed estimated=0 frame=10956 age_ms=75 prediction=-
+2026-12-11 16:12:57,095 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=661.5,553.0 live_count=3 player=confirmed estimated=0 frame=11002 age_ms=68 prediction=-
+2026-12-11 16:12:57,925 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=663.0,559.5 live_count=3 player=confirmed estimated=0 frame=11053 age_ms=52 prediction=-
+2026-12-11 16:12:59,274 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=595.0,543.0 live_count=1 player=confirmed estimated=0 frame=11133 age_ms=70 prediction=-
+2026-12-11 16:13:00,115 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=546.5,545.5 live_count=1 player=confirmed estimated=0 frame=11184 age_ms=56 prediction=-
+2026-12-11 16:13:01,373 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=389.0,504.0 live_count=1 player=confirmed estimated=0 frame=11260 age_ms=60 prediction=-
+2026-12-11 16:13:02,281 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=416.5,548.5 live_count=1 player=confirmed estimated=0 frame=11313 age_ms=67 prediction=-
+2026-12-11 16:13:03,118 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=529.0,546.0 live_count=2 player=confirmed estimated=0 frame=11364 age_ms=67 prediction=-
+2026-12-11 16:13:03,875 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=529.0,548.0 live_count=1 player=confirmed estimated=0 frame=11409 age_ms=79 prediction=-
+2026-12-11 16:13:04,800 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=665.5,546.0 live_count=1 player=confirmed estimated=0 frame=11464 age_ms=78 prediction=-
+2026-12-11 16:13:05,850 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=757.0,551.0 live_count=2 player=confirmed estimated=0 frame=11528 age_ms=65 prediction=-
+2026-12-11 16:13:06,239 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=560.0,548.5 live_count=1 player=confirmed estimated=0 frame=11551 age_ms=70 prediction=-
+2026-12-11 16:13:07,080 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=648.5,549.5 live_count=1 player=confirmed estimated=0 frame=11601 age_ms=77 prediction=-
+2026-12-11 16:13:07,980 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=664.5,556.0 live_count=1 player=confirmed estimated=0 frame=11655 age_ms=73 prediction=-
+2026-12-11 16:13:08,882 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=495.0,553.5 live_count=1 player=confirmed estimated=0 frame=11711 age_ms=44 prediction=-
+2026-12-11 16:13:09,711 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=404.5,546.0 live_count=1 player=confirmed estimated=0 frame=11759 age_ms=74 prediction=-
+2026-12-11 16:13:10,475 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=532.5,552.5 live_count=2 player=confirmed estimated=0 frame=11805 age_ms=68 prediction=-
+2026-12-11 16:13:11,379 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=656.5,549.0 live_count=1 player=confirmed estimated=0 frame=11860 age_ms=56 prediction=-
+2026-12-11 16:13:12,197 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 death_count=NA death_overlap=NA target_xy=739.0,553.5 live_count=1 player=confirmed estimated=0 frame=11909 age_ms=71 prediction=-
+2026-12-11 16:13:13,091 - INFO - ⏹ 停止
