@@ -3604,6 +3604,7 @@ class KeyCtrl:
         key: str
         action: str
         hold_revision: int = None
+        turn_request_id: int | None = None
 
     def __init__(self):
         self.hwnd = None
@@ -3830,7 +3831,7 @@ class KeyCtrl:
                     if (line.hold_revision is not None
                             and line.hold_revision != self._movement_hold_revisions.get(line.key, 0)):
                         return
-                    self._dispatch_key(line.key, line.action)
+                    self._dispatch_key(line.key, line.action, turn_request_id=line.turn_request_id)
                 return
             line = str(line).strip()
             if not line:
@@ -3864,7 +3865,7 @@ class KeyCtrl:
         except Exception as e:
             print(f"[WARN] dispatch line failed: {line!r} {e}")
 
-    def _dispatch_key(self, key, action):
+    def _dispatch_key(self, key, action, *, turn_request_id=None):
         if action == "down":
             sent = self._im.key_down(key)
         elif action == "tap":
@@ -3875,30 +3876,36 @@ class KeyCtrl:
         else:
             return
         if sent and key in ("left", "right"):
-            self._last_direction_press = (key, time.monotonic())
+            sent_at = time.monotonic()
+            self._last_direction_press = (key, sent_at)
+            if turn_request_id is not None:
+                self._last_turn_ack = (turn_request_id, key, sent_at)
 
     def last_direction_press(self):
         return self._last_direction_press
+
+    def last_turn_ack(self):
+        return getattr(self, "_last_turn_ack", None)
 
     def _ensure_writer(self):
         if self._writer_thread is None or not self._writer_thread.is_alive():
             self._start_writer()
 
-    def _queue_key(self, key, action, *, hold_revision=None):
+    def _queue_key(self, key, action, *, hold_revision=None, turn_request_id=None):
         normalized = str(key).strip().lower()
         if action in ("down", "tap") and normalized in MOVEMENT_KEYS:
-            self._cmd_queue.put(self._MovementPress(self._movement_epoch, key, action, hold_revision))
+            self._cmd_queue.put(self._MovementPress(self._movement_epoch, key, action, hold_revision, turn_request_id))
             trace = getattr(self, "_group_direction_trace", None)
             if trace is not None and normalized in ("left", "right"):
                 trace.append((normalized, action, time.monotonic()))
         else:
             self._cmd_queue.put(f"{key} {action}")
 
-    def _send_key(self, key, down=True, *, hold_revision=None):
+    def _send_key(self, key, down=True, *, hold_revision=None, turn_request_id=None):
         self._ensure_writer()
-        self._queue_key(key, "down" if down else "up", hold_revision=hold_revision)
+        self._queue_key(key, "down" if down else "up", hold_revision=hold_revision, turn_request_id=turn_request_id)
 
-    def hold(self, key, walk=False):
+    def hold(self, key, walk=False, *, turn_request_id=None):
         # ★ 站桩闸门：唯一按键出口上的强制关卡（拒绝/改写/记录）。见 StandGate 类注释。
         #   walk=True 表示"这次按住是回正位移"，不是转身（见 StandGate.request 注释）
         if not self._stand_gate.request(key, "hold", walk=walk):
@@ -3908,7 +3915,7 @@ class KeyCtrl:
             hold_revision = None
             if str(key).strip().lower() in MOVEMENT_KEYS:
                 hold_revision = self._movement_hold_revisions.get(key, 0)
-            self._send_key(key, True, hold_revision=hold_revision)
+            self._send_key(key, True, hold_revision=hold_revision, turn_request_id=turn_request_id)
             self._pressed.add(key)
 
     def release(self, key):
@@ -5434,6 +5441,8 @@ class AutoBot:
         self._smart_turn_origin = None
         self._smart_released_turn = None
         self._smart_verified_turn = None
+        self._smart_turn_trace = None
+        self._smart_turn_trace_seq = 0
         self._smart_turn_tries = 0
         self._smart_turn_retry_at = {}
         self._smart_turn_next_press_at = {}
@@ -6319,7 +6328,7 @@ class AutoBot:
                 best = m
         return best
 
-    def _smart_exit(self, reason):
+    def _smart_exit(self, reason, *, turn_reason="combat_exit"):
         """退出智能打怪：松开所有键，交回巡航。"""
         try:
             self.kc.release_all()
@@ -6345,7 +6354,7 @@ class AutoBot:
             self.sub_st = self.NAV_HORIZ
             self._stuck_phase = "none"
         # 退出后清除朝向和等待状态，下次接战重新确认。
-        self._smart_reset_turn()
+        self._smart_reset_turn(reason=turn_reason)
         self._smart_prev_inrange = False
         self._smart_reset_lock()
         # reason 只用于极少数"值得让用户知道"的退出原因（比如"在红框里打了太久还不死"，
@@ -6514,9 +6523,80 @@ class AutoBot:
             return player.face
         return None
 
-    def _smart_reset_turn(self, side=None):
+    @dataclass
+    class _TurnTrace:
+        request_id: int
+        side: str
+        pattern: str
+        submitted_at: float
+        ack_at: float | None = None
+        frame_logged: bool = False
+        release_logged: bool = False
+
+    def _log_turn_lifecycle(self, trace, event, stamp, detail=""):
+        try:
+            self.log(f"[打怪诊断] 转身请求 request_id={trace.request_id} event={event} "
+                     f"side={trace.side} pattern={trace.pattern} monotonic_s={stamp:.6f}{detail}")
+        except Exception:
+            pass
+
+    def _trace_turn_ack(self, now):
+        trace = self._smart_turn_trace
+        if trace is None or trace.ack_at is not None:
+            return
+        ack = self.kc.last_turn_ack()
+        if ack is None:
+            return
+        request_id, sent_side, sent_at = ack
+        if (request_id, sent_side) == (trace.request_id, trace.side) and trace.submitted_at <= sent_at <= now:
+            trace.ack_at = sent_at
+            self._log_turn_lifecycle(trace, "ack", sent_at, f" ack_side={sent_side}")
+
+    def _trace_turn_frame(self, sent_at, now, frame_ts, frame_age, player, post_ack, rejection):
+        trace = self._smart_turn_trace
+        if trace is None or trace.frame_logged or trace.ack_at != sent_at or not post_ack:
+            return
+        trace.frame_logged = True
+        timing = (self._vision or {}).get("timing") or {}
+        self._log_turn_lifecycle(
+            trace, "first_post_ack_frame", now,
+            f" capture_ts={frame_ts:.6f} frame={timing.get('capture_sequence', '-')}"
+            f" age_ms={round(frame_age * 1000)} capture_after_ack_ms={round((now - sent_at - frame_age) * 1000)}"
+            f" pose={player.face or '-'} rejection={rejection or '-'}",
+        )
+
+    def _trace_turn_release(self, now, reason, completed=None):
+        trace = self._smart_turn_trace
+        if trace is None or trace.release_logged:
+            return
+        self._trace_turn_ack(now)
+        trace.release_logged = True
+        held_to_completion = "-" if completed is None else str(int(completed))
+        self._log_turn_lifecycle(
+            trace, "release_requested", now, f" reason={reason} hold_completed={held_to_completion}"
+        )
+
+    def _finish_turn_trace(self, reason, *, verified=False, detail=""):
+        trace = self._smart_turn_trace
+        if trace is None:
+            return
+        self._smart_turn_trace = None
+        self._log_turn_lifecycle(
+            trace, "verified" if verified else "cancelled", time.monotonic(), f" reason={reason}{detail}"
+        )
+
+    def _discard_smart_released_turn(self, reason):
+        if self._smart_released_turn is not None:
+            self._finish_turn_trace(reason)
+        self._smart_released_turn = None
+
+    def _smart_reset_turn(self, side=None, *, reason="turn_reset"):
         if self._smart_turn_request is not None:
             self.kc.release(self._smart_turn_side)
+            if self._smart_turn_trace is not None:
+                self._trace_turn_release(time.monotonic(), reason)
+        if self._smart_turn_trace is not None:
+            self._finish_turn_trace(reason)
         self._smart_turn_request = None
         self._smart_turn_origin = None
         self._smart_released_turn = None
@@ -6524,10 +6604,11 @@ class AutoBot:
         self._smart_turn_tries = 0
         self._smart_attack_face = None
 
-    def _pause_smart_turn(self, now):
-        if self._smart_turn_request is not None:
+    def _pause_smart_turn(self, now, *, reason):
+        request = self._smart_turn_request
+        if request is not None:
             side = self._smart_turn_side
-            requested_at, hold_for = self._smart_turn_request
+            requested_at, hold_for = request
             sent_side, sent_at = self.kc.last_direction_press()
             held = MOVEMENT_KEYS.intersection(self.kc.get_pressed())
             self._smart_turn_request = None
@@ -6537,14 +6618,23 @@ class AutoBot:
                 self._smart_released_turn = None
         self.kc.release("left")
         self.kc.release("right")
+        if request is not None and self._smart_turn_trace is not None:
+            released = self._smart_released_turn
+            self._trace_turn_release(time.monotonic(), reason, released[2] if released else None)
+            if released is None:
+                self._finish_turn_trace(reason)
 
-    def _released_smart_turn_current(self, released, now, direction_press, held):
+    def _released_smart_turn_rejection(self, released, now, direction_press, held):
         acknowledged, released_at, completed = released
         normal = self.attack_pattern == "normal"
         max_age = .60 if normal and completed else .35
-        return (0 <= now - released_at <= max_age
-                and direction_press == (self._smart_turn_side, acknowledged)
-                and (not normal or MOVEMENT_KEYS.isdisjoint(held)))
+        if not 0 <= now - released_at <= max_age:
+            return "released_expired"
+        if direction_press != (self._smart_turn_side, acknowledged):
+            return "direction_ack_changed"
+        if normal and not MOVEMENT_KEYS.isdisjoint(held):
+            return "movement_active"
+        return None
 
     @dataclass(frozen=True)
     class _TurnPosition:
@@ -6607,6 +6697,12 @@ class AutoBot:
             self._smart_verified_turn = self._VerifiedTurn(
                 side, sent_at, now, frame_ts, vision.get("map_id"),
                 self._turn_screen_feet(player), self._turn_world_position(vision, now))
+        trace = self._smart_turn_trace
+        if trace is not None:
+            self._finish_turn_trace(
+                "facing_confirmed", verified=True,
+                detail=f" capture_ts={frame_ts:.6f} matched_ack={int(trace.ack_at == sent_at)}",
+            )
         return True
 
     def _recent_directional_turn_ready(self, turn, now, frame_ts, frame_age, player, held, pose_confirms):
@@ -6630,11 +6726,12 @@ class AutoBot:
 
     def _smart_turn_for_attack(self, side, now, player, live_count=None):
         if self._smart_turn_side != side:
-            self._smart_reset_turn(side)
+            self._smart_reset_turn(side, reason="target_direction_changed")
         vision = self._vision or {}
         frame_ts = vision.get("capture_ts", vision.get("frame_ts", 0.0))
         frame_age = time.time() - frame_ts
         sent_side, sent_at = self.kc.last_direction_press()
+        self._trace_turn_ack(now)
         opposite = "left" if side == "right" else "right"
         held = self.kc.get_pressed()
         strong_pose = player.face_score >= 0.45 and player.face_margin >= 0.12
@@ -6661,10 +6758,15 @@ class AutoBot:
             released = self._smart_released_turn
             _, released_at, completed = released
             ready_frame = fresh_after_press and (not normal or frame_age <= .25)
-            unsafe_frame = ((pose_disagrees and (not normal or ready_frame))
-                            or (normal and ready_frame and not self._same_released_turn_position(player, now)))
-            if unsafe_frame or not self._released_smart_turn_current(released, now, (sent_side, sent_at), held):
-                self._smart_released_turn = None
+            if pose_disagrees and (not normal or ready_frame):
+                rejection = "pose_opposite"
+            elif normal and ready_frame and not self._same_released_turn_position(player, now):
+                rejection = "position_or_scope_changed"
+            else:
+                rejection = self._released_smart_turn_rejection(released, now, (sent_side, sent_at), held)
+            self._trace_turn_frame(sent_at, now, frame_ts, frame_age, player, ready_frame, rejection)
+            if rejection is not None:
+                self._discard_smart_released_turn(rejection)
             elif ((completed or pose_confirms) and {"left", "right"}.isdisjoint(held)
                   and ready_frame):
                 self._smart_released_turn = None
@@ -6679,13 +6781,17 @@ class AutoBot:
         if self._smart_turn_request is not None:
             requested_at, hold_for = self._smart_turn_request
             acknowledged = sent_side == side and sent_at >= requested_at
+            self._trace_turn_frame(sent_at, now, frame_ts, frame_age, player,
+                                   acknowledged and fresh_after_press, "pose_opposite" if pose_disagrees else None)
             # A clear post-ACK pose can finish a normal attack turn after the minimum hold.
             early_confirmed = normal and pose_confirms and turn_elapsed >= hold_min
             hold_complete = turn_elapsed >= hold_for or early_confirmed
             if acknowledged and hold_complete and side in held and opposite not in held and fresh_after_press:
                 self.kc.release(side)
                 self._smart_turn_request = None
+                self._trace_turn_release(time.monotonic(), "hold_complete", True)
                 if pose_disagrees:
+                    self._finish_turn_trace("pose_opposite")
                     self._smart_attack_face = None
                     self._log_directional_wait("turn_pose_opposite", now, player, live_count, detail=detail)
                     return False
@@ -6702,6 +6808,8 @@ class AutoBot:
             self._log_directional_wait("turn_timeout", now, player, live_count, detail=detail)
             self.kc.release(side)
             self._smart_turn_request = None
+            self._trace_turn_release(time.monotonic(), "turn_timeout")
+            self._finish_turn_trace("turn_timeout")
         if self._smart_attack_face == side and sent_side == side and opposite not in held and not pose_disagrees:
             if not 0 <= frame_age <= 0.6 or (normal and verified_turn is not None and not fresh_after_press):
                 self._log_directional_wait("turn_stale_frame", now, player, live_count, detail=detail)
@@ -6732,15 +6840,24 @@ class AutoBot:
         if time.monotonic() < self._smart_turn_next_press_at.get(side, 0.0):
             self._log_directional_wait("turn_repeat_guard", now, player, live_count, detail=detail)
             return False
-        self._smart_released_turn = None
+        self._discard_smart_released_turn("replaced_by_new_request")
         self._smart_verified_turn = None
         self._smart_turn_origin = self._turn_position(player, now) if normal and frame_age <= .25 else None
-        self.kc.hold(side)
-        if side in self.kc.get_pressed():
+        self._smart_turn_trace_seq += 1
+        request_id = self._smart_turn_trace_seq
+        submitted_at = time.monotonic()
+        self.kc.hold(side, turn_request_id=request_id)
+        key_registered = side in self.kc.get_pressed()
+        if key_registered:
             self._smart_turn_next_press_at[side] = time.monotonic() + .30
         hold_for = random.uniform(hold_min, hold_max)
         self._smart_turn_request = (now, hold_for)
         self._smart_turn_tries += 1
+        trace = self._smart_turn_trace = self._TurnTrace(request_id, side, self.attack_pattern, submitted_at)
+        self._log_turn_lifecycle(
+            trace, "submitted", submitted_at,
+            f" hold_ms={round(hold_for * 1000)} key_registered={int(key_registered)} try={self._smart_turn_tries}",
+        )
         self._log_directional_wait("turn_queued", now, player, live_count,
                                    detail=f"{detail} requested_hold_ms={round(hold_for * 1000)}")
         return False
@@ -6758,8 +6875,8 @@ class AutoBot:
             return None
         if self._group_can_attack_in_place(side, self._smart_real_face(player), direction_dx):
             if abs(direction_dx) < 18:
-                self._pause_smart_turn(now)
-                self._smart_released_turn = None
+                self._pause_smart_turn(now, reason="group_fallback_in_place")
+                self._discard_smart_released_turn("group_fallback_in_place")
             else:
                 self._smart_attack_face = side
             return True
@@ -6772,12 +6889,12 @@ class AutoBot:
             sent_side, sent_at = self.kc.last_direction_press()
             if sent_side == self._smart_turn_side and 0 <= now - sent_at <= .50:
                 self._last_group_attack_turn = sent_side, sent_at
-            self._pause_smart_turn(now)
-            self._smart_released_turn = None
+            self._pause_smart_turn(now, reason="target_direction_changed")
+            self._discard_smart_released_turn("target_direction_changed")
             return None
         if symmetric and (now < state.fallback_turn_blocked_until or not self._group_owner_is_stable(wall_now)):
-            self._pause_smart_turn(now)
-            self._smart_released_turn = None
+            self._pause_smart_turn(now, reason="group_fallback_blocked")
+            self._discard_smart_released_turn("group_fallback_blocked")
             return None
 
         turn = getattr(self, "_last_group_attack_turn", None)
@@ -6827,7 +6944,7 @@ class AutoBot:
             pass
         self._smart_burst_until = 0.0
         self._smart_reset_lock()
-        self._smart_reset_turn()
+        self._smart_reset_turn(reason="climb_started")
         self._smart_verified_turn = None
         self._hp_attack_until = 0.0
 
@@ -7168,6 +7285,8 @@ class AutoBot:
                     state.armed, state.targets = False, ()
 
     def _observe_symmetric_targets(self, player, vision, wall_now, min_targets):
+        if vision.get("provisional_role_frame"):
+            return None
         history = vision.get("group_observations") or ()
         if self._group_observation_required(vision):
             packet = self._current_group_observation(vision, wall_now)
@@ -7613,8 +7732,8 @@ class AutoBot:
             continuation = self._symmetric_continuation(player, group_packet, wall_now, group_min_targets)
             if continuation is not None and not burst_active:
                 targets, live_count, fresh_vote, evidence = continuation
-                self._pause_smart_turn(now)
-                self._smart_released_turn = None
+                self._pause_smart_turn(now, reason="symmetric_continuation")
+                self._discard_smart_released_turn("symmetric_continuation")
                 if (fresh_vote and now >= self._smart_tap_t
                         and self._submit_symmetric_repeat(now, targets[0], player, live_count, group_packet, evidence)):
                     return {"event": "smart_attack"}
@@ -7625,7 +7744,7 @@ class AutoBot:
             if role_wait_expired:
                 if self._smart_active:
                     self.kc.clear_burst()
-                    self._smart_exit(None)
+                    self._smart_exit(None, turn_reason="role_timeout")
                     # 保留超时状态，让巡航只在位置和地形都可用时处理遮挡脱困。
                     self._smart_role_wait_deadline = role_wait_deadline
                     self._log_combat_sample("人物确认超时，原地等待", player, None)
@@ -7633,19 +7752,21 @@ class AutoBot:
                 self.kc.release("right")
                 return {"event": "smart_wait_role"}
             if burst_active:
-                self._pause_smart_turn(now)
-                self._smart_released_turn = None
+                self._pause_smart_turn(now, reason="role_unconfirmed_during_burst")
+                self._discard_smart_released_turn("role_unconfirmed_during_burst")
                 return {"event": "smart_burst"}
             if role_wait_deadline is None:
-                self._smart_released_turn = None
+                self._discard_smart_released_turn("role_unconfirmed_without_wait")
                 return None
             released = self._smart_released_turn
-            if released is not None and not self._released_smart_turn_current(
-                    released, now, self.kc.last_direction_press(), self.kc.get_pressed()):
-                self._smart_released_turn = None
+            if released is not None:
+                rejection = self._released_smart_turn_rejection(
+                    released, now, self.kc.last_direction_press(), self.kc.get_pressed())
+                if rejection is not None:
+                    self._discard_smart_released_turn(rejection)
             if self._try_directional_world_repeat(now, wall_now, player, vision):
                 return {"event": "smart_attack"}
-            self._pause_smart_turn(now)
+            self._pause_smart_turn(now, reason="role_unconfirmed")
             if self.attack_pattern == "normal":
                 diagnostic = vision.get("role_estimate_diagnostic")
                 released = self._smart_released_turn
@@ -7679,7 +7800,7 @@ class AutoBot:
             eligible = self._group_mobs_in_box(pbox)
             if eligible is None or (self._group_observation_required(vision) and evidence_packet is None):
                 if self._smart_active or burst_active:
-                    self._pause_smart_turn(now)
+                    self._pause_smart_turn(now, reason="group_observation_unavailable")
                     return {"event": "smart_hold"}
                 return None
             if evidence_packet is not None:
@@ -7723,10 +7844,10 @@ class AutoBot:
                 blocker = "target_stale_frame" if not 0 <= age <= .25 else "target_outside_box"
                 self._log_directional_wait(blocker, now, player, 0, detail=f" nearby_count={len(alive)}")
             if self._smart_active and not 0 <= age <= .25:
-                self._pause_smart_turn(now)
+                self._pause_smart_turn(now, reason="target_stale_frame")
                 return {"event": "smart_hold"}
             if now < self._smart_symmetric_turn_until:
-                self._pause_smart_turn(now)
+                self._pause_smart_turn(now, reason="symmetric_cast_hold")
                 self._smart_missed = 0
                 self._smart_miss_frame_ts = max(self._smart_miss_frame_ts, stamp)
                 return {"event": "smart_hold"}
@@ -7740,10 +7861,12 @@ class AutoBot:
                     self.kc.release(side)
                     self._smart_turn_request = None
                     self._smart_released_turn = (sent_at, now, True)
+                    self._trace_turn_release(time.monotonic(), "target_outside_box", True)
                 elif 0 <= now - self._smart_seen_t <= 0.22:
+                    self._trace_turn_ack(now)
                     return {"event": "smart_turn"}
                 else:
-                    self._smart_reset_turn()
+                    self._smart_reset_turn(reason="target_outside_box")
             if not self._smart_active:
                 return None
             # ★ 攻击后的确认期：刚刚打过、模型这帧没框住很正常（攻击动画/特效遮挡）。
@@ -7833,8 +7956,8 @@ class AutoBot:
                          and self._group_can_attack_in_place(want, facing, direction_dx))
         if single_fallback and (group_packet is None or not self._group_single_fallback_ready(
                 wall_now, after_single_bridge=fast_in_place)):
-            self._pause_smart_turn(now)
-            self._smart_released_turn = None
+            self._pause_smart_turn(now, reason="group_fallback_waiting")
+            self._discard_smart_released_turn("group_fallback_waiting")
             if (not group_evidence.bridge_used and group_packet is not None
                     and group_evidence.owner_state == "confirmed" and 0 <= age <= .25
                     and group_evidence.stamp != group_evidence.consumed_at and now >= self._smart_tap_t
@@ -7906,7 +8029,7 @@ class AutoBot:
                 if self._group_review_started_at is None:
                     self._group_review_started_at = now
                 if now - self._group_review_started_at < .18:
-                    self._pause_smart_turn(now)
+                    self._pause_smart_turn(now, reason="group_review_pending")
                     return {"event": "smart_hold"}
 
             if symmetric_group:
@@ -7920,13 +8043,15 @@ class AutoBot:
                 ready = self._smart_turn_for_attack(want, now, player, len(eligible))
             if ready is None:
                 self._smart_turn_tries = 0
-                self.kc.release("left")
-                self.kc.release("right")
-                return {"event": "smart_hold"}
-            if not ready:
+            elif not ready:
                 return {"event": "smart_turn"}
             self.kc.release("left")
             self.kc.release("right")
+            if symmetric_group and self._smart_turn_trace is not None:
+                self._trace_turn_release(time.monotonic(), "symmetric_attack")
+                self._finish_turn_trace("symmetric_attack")
+            if ready is None:
+                return {"event": "smart_hold"}
             attack_ready_at = self._smart_attack_ready_at()
             if now >= attack_ready_at:
                 if group_mode:
@@ -8084,7 +8209,7 @@ class AutoBot:
         self._smart_active = False; self._smart_target_x = None; self._smart_missed = 0; self._smart_tap_t = 0.0; self._smart_face_dir = None
         self._smart_role_wait_deadline = None
         self._reset_group_attack_debounce()
-        self._smart_reset_turn()
+        self._smart_reset_turn(reason="session_reset")
         self._smart_verified_turn = None
         self._normal_next_single_attack_at = 0.0
         self._smart_turn_retry_at.clear()
@@ -8133,7 +8258,7 @@ class AutoBot:
         self._jp_keep = ""
         self._attack_jump_until = 0.0
         self._stand_attack_jump_until = 0.0
-        self._smart_reset_turn()
+        self._smart_reset_turn(reason="stopped")
         self._smart_verified_turn = None
         self._reset_route_recovery()
         self._hp_attack_until = 0.0

@@ -468,7 +468,7 @@ class StandaloneRoleTracker:
         return (round(x - width / 2), round(y - height), width, height), max(age, anchor_age)
 
     def _occluded(self, frame, now, packet, prior, *, stationary_symmetric_combat=False,
-                  stationary_directional_combat=False, direction=0):
+                  stationary_directional_combat=False, direction=0, movement_active=False):
         age = now - self.last_lock
         directional = stationary_directional_combat and not stationary_symmetric_combat
         stationary_blocker = ""
@@ -576,7 +576,8 @@ class StandaloneRoleTracker:
                 stationary_blocker = stationary_blocker or "minimap_motion_unverified"
             if trace["jitter_mode"] == "awaiting_outlier_return":
                 stationary_blocker = "minimap_outlier_pending"
-                if in_frame(jitter_projection) and age <= STATIONARY_WORLD_ESTIMATE_MAX_AGE:
+                if (not movement_active and in_frame(jitter_projection)
+                        and age <= STATIONARY_WORLD_ESTIMATE_MAX_AGE):
                     trace["applied_projected_feet"] = jitter_projection
                     return estimate("minimap_outlier_pending", **options, predicted_feet=jitter_projection,
                                     prediction_source="held")
@@ -595,6 +596,21 @@ class StandaloneRoleTracker:
                     trace["jitter_reject_reason"] = "jitter_projection_drift"
             elif jitter_projection is not None:
                 trace["jitter_reject_reason"] = "jitter_projection_out_of_frame"
+        if trace["jitter_reject_reason"] == "minimap_excursion":
+            # An outlier rejected by the stationary estimator cannot become
+            # current world evidence via the raw short-window projection.
+            stationary_blocker = stationary_blocker or "minimap_excursion_pending"
+            if (not movement_active and not direction and context.get("observed_at") == native_stamp
+                    and context.get("horizontal_moving") is False and prior.get("yellow_moving") == (False, False)
+                    and age <= STATIONARY_WORLD_ESTIMATE_MAX_AGE
+                    and anchor_age is not None and 0 <= anchor_age <= STATIONARY_WORLD_ESTIMATE_MAX_AGE
+                    and in_frame(measured_feet) and bounded(raw_point)
+                    and self._can_hold_stationary_anchor(context, prior, now, measured_feet, allow_nudge=True)):
+                trace["applied_projected_feet"] = measured_feet
+                return estimate("minimap_excursion_pending", **options, predicted_feet=measured_feet,
+                                prediction_source="held")
+            self._stationary_world_anchor = self._settling_world_anchor = None
+            return estimate("minimap_excursion_pending")
         if not world_blocker and not bounded(point):
             world_blocker = "world_projection_drift"
         if directional and not (world_blocker or stationary_blocker) and projection_delta > _LOST_STATIONARY_MAX_SCREEN_SHIFT:
@@ -669,7 +685,8 @@ class StandaloneRoleTracker:
         return estimate("short_position_hold", **options)
 
     def update(self, frame, now, *, map_id=None, proposals=(), minimap_box=None, direction=0, stream_epoch=None,
-               stationary_symmetric_combat=False, stationary_directional_combat=False, confirmed_map_id=None):
+               stationary_symmetric_combat=False, stationary_directional_combat=False, confirmed_map_id=None,
+               movement_active=False):
         profile, owner, facing_confirmed = self.assets.active()
         scope = profile, map_id, tuple(frame.shape[:2]), stream_epoch
         if scope != self.calibration_scope:
@@ -689,10 +706,10 @@ class StandaloneRoleTracker:
             receive_age = received - self.last_capture_received
             age = self.last_capture - self.last_lock + receive_age
             held = (profile is not None and self.motion_reference is not None and self.last_box is not None
-                    and self.duplicate_captures <= _DUPLICATE_CAPTURE_MAX_FRAMES and not direction
+                    and self.duplicate_captures <= _DUPLICATE_CAPTURE_MAX_FRAMES
                     and 0 <= receive_age <= _DUPLICATE_CAPTURE_GRACE
                     and self.last_capture - now <= _DUPLICATE_CAPTURE_GRACE and 0 <= age <= _OCCLUSION_SECONDS)
-            if not held:
+            if not held or direction or movement_active:
                 self._stationary_world_anchor = self._settling_world_anchor = None
             return RoleObservation(calibrated=profile is not None, identity=Path(profile).name if profile else None,
                                    last_bbox=self.last_box if held else None,
@@ -771,10 +788,10 @@ class StandaloneRoleTracker:
                                    for value in (confirmed_map_id, geometry.get("map_id"), context.get("map_id"))))
             occluded = self._occluded(
                 frame, now, packet, prior, stationary_symmetric_combat=stationary_symmetric_combat,
-                stationary_directional_combat=directional, direction=direction)
+                stationary_directional_combat=directional, direction=direction, movement_active=movement_active)
             occlusion_diagnostic = occluded["estimate_diagnostic"]
             if (occlusion_diagnostic.stationary_blocker == "minimap_outlier_pending"
-                    or occlusion_diagnostic.reason == "stationary_anchor_hold"):
+                    or occlusion_diagnostic.reason in ("stationary_anchor_hold", "minimap_excursion_pending")):
                 options["minimap_world_sample"] = None
             return RoleObservation(**occluded, **options)
         self.last_box = tuple(bbox)

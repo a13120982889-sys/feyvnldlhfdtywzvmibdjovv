@@ -1636,6 +1636,15 @@ class VisionPanel:
             tracker.close()
             self._maple_role = None
 
+    @staticmethod
+    def _is_provisional_role_frame(diagnostic):
+        return (
+            getattr(diagnostic, "reason", "") in (
+                "capture_not_new", "stationary_anchor_hold", "minimap_excursion_pending",
+            )
+            or getattr(diagnostic, "stationary_blocker", "") == "minimap_outlier_pending"
+        )
+
     def _track_nameplate_player(self, frame, detected, now):
         if self._maple_role is None:
             self._maple_role = StandaloneRoleTracker(
@@ -1648,12 +1657,14 @@ class VisionPanel:
                               if not is_character_portrait_card(frame, box))
         lease = getattr(self, "_stationary_symmetric_combat_lease", None)
         stationary_combat = lease is not None and lease[0] <= now and time.monotonic() < lease[1]
+        movement = getattr(self, "role_movement_active", None)
         tracked = self._maple_role.update(
             frame, now, map_id=self._preview_overlap_map_id(getattr(self, "frame_source", None)), proposals=proposals,
             minimap_box=self.yolo.minimap_box if detected is not None else None,
             stationary_symmetric_combat=stationary_combat,
             stationary_directional_combat=VisionPanel._directional_stationary_lease_active(self, now),
             confirmed_map_id=self._nearby_map[0],
+            movement_active=callable(movement) and bool(movement()),
             **({"direction": self.role_direction()} if callable(getattr(self, "role_direction", None)) else {}),
         )
         estimate_diagnostic = getattr(tracked, "estimate_diagnostic", None)
@@ -1905,7 +1916,10 @@ class VisionPanel:
                             continue
                         minimap_box = self.yolo.minimap_box
                         st = self._track_nameplate_player(f, detected, capture_mono)
-                        if (group_attack and cw_yolo and context[0] == TOMB_I and sample is not None
+                        provisional_role_frame = VisionPanel._is_provisional_role_frame(
+                            getattr(st, "estimate_diagnostic", None))
+                        if (not provisional_role_frame and group_attack and cw_yolo
+                                and context[0] == TOMB_I and sample is not None
                                 and self.yolo.inference_count > runs_before):
                             confirmed = bool(st.bbox is not None and st.locked and not st.predicted)
                             if not confirmed:
@@ -1993,7 +2007,7 @@ class VisionPanel:
                             self._last_yolo_mobs = candidates
                             mobs = self._filter_yolo_roi(candidates, x1, y1, x2, y2, f.shape[1], f.shape[0])
                         else:
-                            recent_tomb_player = (soldier_crops is not None and st.locked
+                            recent_tomb_player = (not provisional_role_frame and soldier_crops is not None and st.locked
                                                   and player_hint is not None and st.last_confirmed_bbox == player_hint
                                                   and player_reference is not None and player_reference[0] is context
                                                   and 0 <= capture_mono - player_reference[2] <= .65)
@@ -2004,7 +2018,8 @@ class VisionPanel:
                                     f, player_hint, shown, self.yolo.player_candidates, crop_cache=soldier_crops)
                                 self._last_yolo_preview_mobs = self._nearby_mob.merge_tomb_soldiers(
                                     shown, held_tomb_preview)
-                            if (group_attack and player_hint is not None and player_reference is not None
+                            if (not provisional_role_frame and group_attack
+                                    and player_hint is not None and player_reference is not None
                                     and player_reference[0] is context and 0 <= hint_age <= .95
                                     and self.yolo.inference_count > runs_before):
                                 bounds = attack_box_bounds(player_hint, self.attack_range_px, self.attack_box_h)
@@ -2032,6 +2047,8 @@ class VisionPanel:
                                 group_reference = None
                     elif use_yolo:
                         st = self._track_nameplate_player(f, None, capture_mono)
+                        provisional_role_frame = VisionPanel._is_provisional_role_frame(
+                            getattr(st, "estimate_diagnostic", None))
                         if self._worker_stop.is_set():
                             break
 
@@ -2042,7 +2059,10 @@ class VisionPanel:
                             foot=self.last_state.foot()      # 玩家暂时丢了就用上一帧位置
                         if foot is None:
                             foot=(f.shape[1]//2, f.shape[0]//2)   # 兜底：画面中央
-                        ax,ay=self._update_anchor(foot[0],foot[1])
+                        if provisional_role_frame:
+                            ax, ay = self._anchor or foot
+                        else:
+                            ax, ay = self._update_anchor(*foot)
                         roi = self._yolo_rect(ax,ay,f.shape[1],f.shape[0])
                         if group_attack and st is not None and st.bbox is not None:
                             roi = self._extend_roi_to_attack_box(roi, st.bbox, f.shape)
@@ -2097,6 +2117,8 @@ class VisionPanel:
                                 mobs = self.monster.detect(f, st, attack_box=attack_box)
                     else:
                         st = self._track_nameplate_player(f, None, capture_mono)
+                        provisional_role_frame = VisionPanel._is_provisional_role_frame(
+                            getattr(st, "estimate_diagnostic", None))
                         if not cw_yolo:
                             attack_box = (self.attack_range_px, self.attack_box_h) if group_attack else None
                             mobs = self.monster.detect(f, st, attack_box=attack_box)
@@ -2115,7 +2137,7 @@ class VisionPanel:
                     preview_extra = ()
                     group_review_pending = False
                     show_monsters = getattr(self, "merge_to_game_view", False) or getattr(self, "visible", False)
-                    if use_yolo and cw_yolo and (group_attack or show_monsters):
+                    if not provisional_role_frame and use_yolo and cw_yolo and (group_attack or show_monsters):
                         player_box = st.bbox if st is not None and st.locked and not st.predicted else None
                         if group_attack and player_box is not None:
                             recovered = self._nearby_mob.preview_skeletons(
@@ -2143,24 +2165,17 @@ class VisionPanel:
                         else:
                             raffle_gate.reset()
                     # 轨迹跟踪：稳定框、抗短暂遮挡（被特效/伤害数字挡住不会误判消失）
-                    if self.tracker is not None and mobs is not None:
+                    if not provisional_role_frame and self.tracker is not None and mobs is not None:
                         try:
                             mobs=self.tracker.update(mobs)
                         except Exception as e:
                             self._log(f"轨迹跟踪异常：{e}")
                     # 尺寸过滤 + 跟宠过滤（两个后端都走这里）
-                    if mobs is not None:
+                    if not provisional_role_frame and mobs is not None:
                         classified = use_yolo and self.yolo.available and self.yolo.separates_pets
                         mobs = self._filter_monsters(st, mobs, classified_mobs=classified)
                     observation = None
                     observation_required = group_scope is not None and use_full_frame_candidates and cw_yolo
-                    role_diagnostic = getattr(st, "estimate_diagnostic", None)
-                    provisional_role_frame = (
-                        getattr(role_diagnostic, "reason", "") in ("capture_not_new", "stationary_anchor_hold")
-                        or getattr(role_diagnostic, "stationary_blocker", "") == "minimap_outlier_pending"
-                    )
-                    if provisional_role_frame:
-                        group_hold_mobs = ()
                     if observation_required and yolo_ran and not provisional_role_frame:
                         observation = VisionPanel._make_group_observation(
                             self, group_scope, context[0], sample, st, mobs,
@@ -2168,7 +2183,7 @@ class VisionPanel:
                             group_trace=group_trace, recover_world_group=recover_world_group,
                             confirmed_reference=group_reference)
                     directional_observation = None
-                    if (not group_attack and cw_yolo and use_full_frame_candidates
+                    if (not provisional_role_frame and not group_attack and cw_yolo and use_full_frame_candidates
                             and sample is not None and yolo_ran):
                         confirmed_world = (player_reference[4] if player_reference is not None
                                            and player_reference[0] is context
@@ -2178,14 +2193,15 @@ class VisionPanel:
                             confirmed_mobs=mobs, confirmed_world=confirmed_world)
                     self._last_frame = f
                     # 每隔几帧用当前检测结果复核待确认目标。
-                    attack = getattr(self, "_monster_attack", None)
-                    if (self.tracker is not None and attack is not None
-                            and attack is not last_reviewed_attack and 0 <= time.monotonic() - attack[0] <= .5):
-                        last_reviewed_attack = attack
-                        self.tracker.mark_attack(attack[1])
-                        self._verify_pending()
-                    elif (self._frame_seq % max(1, int(self.cfg.get("track_verify_every", 4)))) == 0:
-                        self._verify_pending()
+                    if not provisional_role_frame:
+                        attack = getattr(self, "_monster_attack", None)
+                        if (self.tracker is not None and attack is not None
+                                and attack is not last_reviewed_attack and 0 <= time.monotonic() - attack[0] <= .5):
+                            last_reviewed_attack = attack
+                            self.tracker.mark_attack(attack[1])
+                            self._verify_pending()
+                        elif self._frame_seq % max(1, int(self.cfg.get("track_verify_every", 4))) == 0:
+                            self._verify_pending()
                     self._frame_seq+=1
                     seq=self._frame_seq; ts=time.time()
                     merged = bool(getattr(self, "merge_to_game_view", False))
@@ -2247,7 +2263,7 @@ class VisionPanel:
                                 and observation["owner_state"] == "confirmed"):
                             group_reference = (observation, f) if observation["live_mobs"] else None
                         self._last_capture_ts = capture_ts
-                        if getattr(self, "_yolo_hit", True):
+                        if not provisional_role_frame and getattr(self, "_yolo_hit", True):
                             self._last_mobs = list(mobs) if mobs else []
                         # 预览包只在新图做好时替换（否则主线程会把同一张图重画一遍，
                         # 帧数统计也跟着虚高）
@@ -2322,12 +2338,14 @@ class VisionPanel:
         """同一采集帧内发布人物依据、活怪框与死亡框。"""
         if state is None or not state.locked or not getattr(self.yolo, "supports_dying_observation", False):
             return None
+        diagnostic = getattr(state, "estimate_diagnostic", None)
+        if VisionPanel._is_provisional_role_frame(diagnostic):
+            return None
         if not state.predicted and state.bbox is not None:
             owner, lock_age, position = state.bbox, 0., "confirmed"
             candidates = confirmed_mobs or ()
         else:
             position = state.prediction_source
-            diagnostic = state.estimate_diagnostic
             if diagnostic is None or position not in ("world", "held") or state.extended_world_estimate:
                 return None
             lock_age = diagnostic.lock_age_s
@@ -2381,7 +2399,8 @@ class VisionPanel:
         previous = getattr(state, "last_confirmed_bbox", None)
         limit = getattr(state, "world_prediction_limit_s", STATIONARY_WORLD_ESTIMATE_MAX_AGE)
         if (age is None or not 0 < age <= limit or feet is None or previous is None
-                or not state.locked or not state.predicted or state.prediction_source != "world"):
+                or not state.locked or not state.predicted or state.prediction_source != "world"
+                or VisionPanel._is_provisional_role_frame(getattr(state, "estimate_diagnostic", None))):
             return None
         box = VisionPanel._group_projected_bbox(previous, feet)
         return (box, age) if box is not None else None
@@ -2451,6 +2470,8 @@ class VisionPanel:
     def _make_group_observation(self, scope, map_id, sample, state, current_mobs, held_owner, held_mobs, *,
                                 world_candidates=(), group_trace=None, recover_world_group=False,
                                 confirmed_reference=None):
+        if VisionPanel._is_provisional_role_frame(getattr(state, "estimate_diagnostic", None)):
+            return None
         owner_box = getattr(state, "bbox", None)
         predicted = getattr(state, "predicted", False)
         locked = getattr(state, "locked", False)
@@ -2870,6 +2891,16 @@ class VisionPanel:
             observations = getattr(self, "_group_observations", ()) if current else ()
             player = self.last_state if current else None
             estimate_diagnostic = getattr(player, "estimate_diagnostic", None)
+            provisional_role_frame = (
+                estimate_diagnostic is not None and VisionPanel._is_provisional_role_frame(estimate_diagnostic)
+            )
+            if provisional_role_frame:
+                observation = directional = None
+                observations = ()
+                if (player.minimap_world_sample is not None or player.world_prediction_age_s is not None
+                        or player.lost_stationary_owner is not None):
+                    player = replace(player, minimap_world_sample=None, world_prediction_age_s=None,
+                                     lost_stationary_owner=None)
             minimap_world_sample = getattr(player, "minimap_world_sample", None)
             if (getattr(player, "directional_stationary_estimate", False)
                     and not VisionPanel._directional_stationary_lease_active(
@@ -2898,13 +2929,16 @@ class VisionPanel:
                                  or row["captured_mono"] >= active_since)
             return {"player": player,
                     "role_estimate_diagnostic": estimate_diagnostic, "role_estimate_result": role_result,
-                    "monsters": list(self.last_monsters) if current else [],
+                    "provisional_role_frame": provisional_role_frame,
+                    "monsters": list(self.last_monsters) if current and not provisional_role_frame else [],
                     "frame_ts": self.last_frame_ts, "capture_ts": self._last_capture_ts,
                     "map_id": map_context[0] if map_context else None,
                     "minimap_world_sample": minimap_world_sample,
                     "timing": dict(timing) if timing is not None else None,
-                    "group_review_pending": current and getattr(self, "_result_group_review_pending", False),
-                    "group_hold_mobs": getattr(self, "_result_group_hold_mobs", ()) if current else (),
+                    "group_review_pending": current and not provisional_role_frame
+                    and getattr(self, "_result_group_review_pending", False),
+                    "group_hold_mobs": getattr(self, "_result_group_hold_mobs", ())
+                    if current and not provisional_role_frame else (),
                     "group_observation_required": getattr(self, "_result_group_observation_required", False),
                     "group_observation": dict(observation) if observation is not None else None,
                     "group_observations": tuple(map(dict, observations)),

@@ -92,11 +92,40 @@ class StandaloneRoleOcclusionTests(TestCase):
             self.assertIsNone(new_epoch.last_bbox)
             self.assertIsNone(new_epoch.predicted_feet)
 
+    def test_moving_duplicate_displays_last_frame_without_retaining_world_anchors(self):
+        for movement in ({"direction": 1}, {"movement_active": True}):
+            with self.subTest(movement=movement):
+                with patch("vision_module.standalone_role.time.monotonic", return_value=50.) as wall:
+                    self._configure_combat_jitter()
+                    anchor = self.tracker._stationary_world_anchor
+                    self.assertIsNotNone(anchor)
+                    self.tracker._settling_world_anchor = anchor
+                    wall.return_value = 50.04
+                    held = self.tracker.update(self.flash, 9.99, map_id="1", **movement)
+                    self.assertEqual(held.estimate_diagnostic.reason, "capture_not_new")
+                    self.assertEqual((held.prediction_source, held.last_bbox, held.predicted_feet),
+                                     ("held", BODY, FEET))
+                    self.assertIsNone(held.bbox)
+                    self.assertEqual(held.facing, "")
+                    self.assertIsNone(held.world_prediction_age_s)
+                    self.assertIsNone(held.lost_stationary_owner)
+                    self.assertIsNone(held.minimap_world_sample)
+                    self.assertIsNone(self.tracker._stationary_world_anchor)
+                    self.assertIsNone(self.tracker._settling_world_anchor)
+                    self.assertEqual((self.tracker.last_capture, self.tracker.last_lock,
+                                      self.tracker.last_capture_received), (10., 10., 50.))
+
+                    wall.return_value = 50.06
+                    self.packet["observed"] = True
+                    confirmed = self.tracker.update(self.frame, 10.04, map_id="1")
+                    self.assertEqual(confirmed.bbox, BODY)
+                    self.assertEqual(self.tracker._stationary_world_anchor[2], 10.04)
+
     def test_duplicate_grace_does_not_survive_real_time_stall(self):
         with patch("vision_module.standalone_role.time.monotonic", return_value=50.) as wall:
             self.tracker.update(self.frame, 10., map_id="1")
             wall.return_value = 50.151
-            stale = self.tracker.update(self.flash, 10., map_id="1")
+            stale = self.tracker.update(self.flash, 10., map_id="1", movement_active=True)
         self.assertEqual(stale.estimate_diagnostic.reason, "capture_not_new")
         self.assertIsNone(stale.predicted_feet)
 
@@ -125,6 +154,18 @@ class StandaloneRoleOcclusionTests(TestCase):
                     self.assertIsNone(recovered.world_prediction_age_s)
                     self.assertIsNone(recovered.lost_stationary_owner)
                     self.assertIsNone(recovered.predicted_feet)
+
+    def test_active_tap_revokes_the_early_hold_for_an_isolated_minimap_outlier(self):
+        self._configure_combat_jitter()
+        lead = [(9.98, 0., 0.), (10.06, 0., 0.), (10.14, 0., 0.)]
+        self.assertTrue(self._jitter_observation(10.14, lead).estimate_diagnostic.stationary_jitter)
+        pending = self._jitter_observation(10.22, lead + [(10.22, 2., -2.)], movement_active=True)
+        self.assertEqual(pending.estimate_diagnostic.reason, "minimap_excursion_pending")
+        self.assertEqual(pending.estimate_diagnostic.stationarity_trace["jitter_mode"], "awaiting_outlier_return")
+        self.assertIsNone(pending.predicted_feet)
+        self.assertIsNone(pending.minimap_world_sample)
+        self.assertIsNone(self.tracker._stationary_world_anchor)
+        self.assertIsNone(self.tracker._settling_world_anchor)
 
     def test_short_window_and_soft_capture_gap_remain_eligible_with_strong_raw_proof(self):
         self._configure_combat_jitter()
@@ -330,7 +371,7 @@ class StandaloneRoleOcclusionTests(TestCase):
         self.packet["observed"] = False
 
     def _jitter_observation(self, now, offsets, *, camera_x=28., screen=None, direction=0, combat=True,
-                            confirmed_map_id=None, directional=False):
+                            confirmed_map_id=None, directional=False, movement_active=False):
         points = tuple((stamp, (200. + dx * 16., 300. + dy * 11.4)) for stamp, dx, dy in offsets)
         self.world_context["world"] = points[-1][1]
         wx, wy = points[-1][1]
@@ -339,7 +380,56 @@ class StandaloneRoleOcclusionTests(TestCase):
         return self.tracker.update(self.flash, now, map_id="1", direction=direction,
                                    stationary_symmetric_combat=combat and not directional,
                                    stationary_directional_combat=combat and directional,
-                                   confirmed_map_id=confirmed_map_id)
+                                   confirmed_map_id=confirmed_map_id, movement_active=movement_active)
+
+    def test_unresolved_minimap_excursion_holds_only_last_confirmed_pose(self):
+        confirmed_box = (694, 508, 54, 68)
+        confirmed_feet = (721, 576)
+        raw_feet = (704.8517962709217, 544.5248633426226)
+        self.frame = np.zeros((768, 1366, 3), dtype=np.uint8)
+        self.flash = self.frame.copy()
+        self.packet.update(player_bbox=confirmed_box, feet=confirmed_feet, yellow=True)
+        self.tracker.geometry = SimpleNamespace(get=lambda _, data={"map_id": 1}: data, close=Mock())
+        # Frame 13029 logs the boxes and history timing, but not the raw batch.
+        # Reconstruct an isolated excursion with the recorded timing and offset.
+        offsets = [(9.946, 0., 0.), (10., 0., 0.), (10.041, 0., 0.), (10.071, 0., 0.), (10.18, -2., -2.)]
+        for kind, options in (("stationary", {}), ("active tap", {"movement_active": True}),
+                              ("camera drift", {"camera_x": 10.})):
+            with self.subTest(kind=kind):
+                self._configure_combat_jitter()
+                anchor = self.tracker._stationary_world_anchor
+                self.world = None
+                self.packet["observed"] = True
+                self.tracker.update(self.frame, 10.055, map_id="1")
+                self.assertIs(self.tracker._stationary_world_anchor, anchor)
+                self.packet["observed"] = False
+                self.world = 0.
+                self.world_prior.update(stationary=(True, True), yellow_moving=(False, False), anchor_age=.125)
+
+                pending = self._jitter_observation(10.18, offsets, screen=raw_feet,
+                                                   confirmed_map_id="1", **options)
+                self.assertEqual(pending.estimate_diagnostic.reason, "minimap_excursion_pending")
+                self.assertAlmostEqual(pending.estimate_diagnostic.lock_age_s, .125)
+                self.assertEqual(pending.estimate_diagnostic.stationarity_trace["raw_projected_feet"], raw_feet)
+                self.assertIsNone(pending.bbox)
+                self.assertIsNone(pending.world_prediction_age_s)
+                self.assertIsNone(pending.lost_stationary_owner)
+                self.assertIsNone(pending.minimap_world_sample)
+
+                if kind == "stationary":
+                    self.assertEqual((pending.prediction_source, pending.last_bbox, pending.predicted_feet),
+                                     ("held", confirmed_box, confirmed_feet))
+                    self.assertIs(self.tracker._stationary_world_anchor, anchor)
+                else:
+                    self.assertIsNone(pending.predicted_feet)
+                    self.assertIsNone(self.tracker._stationary_world_anchor)
+                    self.assertIsNone(self.tracker._settling_world_anchor)
+
+                self.packet["observed"] = True
+                self.world_context["world"] = (200., 300.)
+                confirmed = self.tracker.update(self.frame, 10.21, map_id="1", confirmed_map_id="1")
+                self.assertEqual(confirmed.bbox, confirmed_box)
+                self.assertEqual(confirmed.minimap_world_sample, (10.21, 200., 300.))
 
     def test_directional_jitter_holds_the_dated_pose_without_publishing_world_evidence(self):
         self.tracker.geometry = SimpleNamespace(get=lambda _, data={"map_id": 1}: data, close=Mock())
@@ -608,7 +698,7 @@ class StandaloneRoleOcclusionTests(TestCase):
         cases = (
             ("monotonic", (0., .4, .8, 1.2), {}, "minimap_motion_unverified"),
             ("persistent offset", (0., .4, 1.2, 1.2), {}, "minimap_motion_unverified"),
-            ("outside envelope", (0., 1.6, 0., -.9), {}, "minimap_motion_unverified"),
+            ("outside envelope", (0., 1.6, 0., -.9), {}, "minimap_excursion_pending"),
             ("actual camera movement", (0., 1., 0., .9), {"camera_x": 5.}, "minimap_motion_unverified"),
             ("hard frame boundary", (0., 1., 0., .9), {"screen": (-1., 139.)}, "world_screen_out_of_frame"),
             ("movement key", (0., 1., 0., .9), {"direction": 1}, "short_window_expired"),

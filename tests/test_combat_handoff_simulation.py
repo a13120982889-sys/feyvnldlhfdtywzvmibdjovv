@@ -88,6 +88,7 @@ class KeyRecorder:
         self.clock = clock
         self.held = set()
         self.ack = (None, 0.0)
+        self.turn_ack = None
         self.auto_ack = True
         self.direction_presses = []
         self.attacks = []
@@ -109,13 +110,18 @@ class KeyRecorder:
     def last_direction_press(self):
         return self.ack
 
-    def hold(self, key):
+    def last_turn_ack(self):
+        return self.turn_ack
+
+    def hold(self, key, *, turn_request_id=None):
         if key not in self.held:
             self.held.add(key)
             if key in HORIZONTAL:
                 self.direction_presses.append(key)
                 if self.auto_ack:
                     self.ack = (key, self.clock.now)
+                    if turn_request_id is not None:
+                        self.turn_ack = (turn_request_id, *self.ack)
 
     def release(self, key):
         self.held.discard(key)
@@ -506,14 +512,38 @@ class BoardDispatchTest(unittest.TestCase):
                                         jump_attack=lambda *args: self.commands.append(args) or True,
                                         cancel_jump_attack=lambda: self.commands.append("cancel") or True)
         scope = {"__name__": __name__, "dataclass": dataclass, "time": self.clock, "threading": threading, "queue": queue,
-                 "InputManager": lambda mode: input_manager,
-                 "StandGate": lambda bot: SimpleNamespace(request=lambda *args: True)}
+                 "InputManager": lambda mode: input_manager, "MOVEMENT_KEYS": {"left", "right", "up", "down"},
+                 "StandGate": lambda bot: SimpleNamespace(request=lambda *args, **kwargs: True)}
         exec(CONTROLLER_CODE, scope)
         controller = scope["KeyCtrl"]
         controller._start_writer = lambda self: None
         self.keys = controller()
         self.keys._log = lambda *args, **kwargs: None
         self.sequence = ("space", "ctrl", 133, 70, (12, 23, 33), (514, 628))
+
+    def test_turn_ack_only_identifies_its_successfully_dispatched_movement(self):
+        self.keys._im.key_down = lambda key: self.commands.append(("down", key)) or key == "left"
+        self.keys._im.key_up = lambda key: self.commands.append(("up", key))
+        self.keys.hold("left", turn_request_id=37)
+        self.assertIsNone(self.keys.last_turn_ack())
+        self.clock.now += .03
+        self.keys._dispatch_line(self.keys._cmd_queue.get_nowait())
+        sent_at = self.clock.now
+        self.assertEqual(self.keys.last_turn_ack(), (37, "left", sent_at))
+        self.assertEqual(self.keys.last_direction_press(), ("left", sent_at))
+
+        self.keys.release("left")
+        self.keys.hold("left")
+        self.clock.now += .10
+        self.keys._dispatch_line(self.keys._cmd_queue.get_nowait())
+        self.keys._dispatch_line(self.keys._cmd_queue.get_nowait())
+        self.assertEqual(self.keys.last_direction_press(), ("left", self.clock.now))
+        self.assertEqual(self.keys.last_turn_ack(), (37, "left", sent_at))
+
+        self.keys.hold("right", turn_request_id=38)
+        self.keys._dispatch_line(self.keys._cmd_queue.get_nowait())
+        self.assertEqual(self.keys.last_turn_ack(), (37, "left", sent_at))
+        self.assertEqual(self.commands, [("down", "left"), ("up", "left"), ("down", "left"), ("down", "right")])
 
     def test_stopped_command_cannot_run_from_writer_buffer(self):
         self.assertTrue(self.keys.queue_board_jump_attack(*self.sequence))
@@ -1001,6 +1031,25 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         for sequence, elapsed in enumerate((1.10, 1.20, 1.31, 1.42, 1.53, 1.66, 1.78), start=11):
             self._observe_group_keyframe(sim, cast_at, elapsed, sequence, 46, face="left")
         self.assertEqual(sim.keys.direction_presses, ["left", "right"])
+
+    def test_provisional_role_frame_cannot_record_fallback_group_evidence(self):
+        sim, pressed, cast_at = self._start_symmetric_group_on_route()
+        bot = sim.bot
+        state = bot._symmetric_evidence
+        estimate = SimpleNamespace(bbox=None, predicted=True, locked=True, prediction_source="held")
+        now = cast_at + .10
+        vision = {
+            "capture_ts": now,
+            "timing": {"capture_epoch": 1, "capture_sequence": 2},
+            "provisional_role_frame": True,
+            "group_observation_required": False,
+            "group_hold_mobs": tuple(sim.mob_boxes((-46, 42))),
+        }
+
+        self.assertIsNone(bot._observe_symmetric_targets(estimate, vision, now, 2))
+        self.assertIs(bot._symmetric_evidence, state)
+        self.assertEqual((state.sequence, state.stamp), (1, cast_at))
+        self.assertEqual(pressed, ["s"])
 
     def test_confirmed_pair_after_bridge_restores_held_repeat_with_the_same_cooldown(self):
         sim, pressed, cast_at = self._start_symmetric_group_on_route(gap=.5)
@@ -1936,6 +1985,80 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         self.assertEqual(sim.keys.attacks, [sim.side])
         sim.observe(other(sim.side), -offset, span=.03)
         self.assertEqual(sim.keys.attacks, [sim.side, other(sim.side)])
+
+    @staticmethod
+    def _turn_lifecycle_records(messages):
+        return [dict(re.findall(r"(\w+)=([^ ]+)", line)) for line in messages
+                if line.startswith("[打怪诊断] 转身请求 ")]
+
+    def test_turn_lifecycle_records_real_ack_and_first_qualified_frame_once(self):
+        sim = Simulation(9173)
+        bot = sim.bot
+        bot.set_attack_pattern("normal", .12, .21)
+        bot.SMART_NORMAL_TURN_HOLD_MIN = bot.SMART_NORMAL_TURN_HOLD_MAX = .12
+        sim.keys.auto_ack = False
+        messages = []
+        bot.log = messages.append
+        offset = sim.sign * 42
+        sim.observe(other(sim.side), offset)
+        sim.advance(.02)
+        sim.keys.ack = (sim.side, sim.clock.now)
+        sim.keys.turn_ack = (999, *sim.keys.ack)
+        sim.observe(sim.side, offset, span=.025)
+        self.assertEqual([row["event"] for row in self._turn_lifecycle_records(messages)], ["submitted"])
+
+        sim.advance(.008)
+        actual_ack_at = sim.clock.now
+        sim.keys.ack = (sim.side, actual_ack_at)
+        sim.keys.turn_ack = (1, *sim.keys.ack)
+        sim.observe(sim.side, offset, span=.07, captured_at=actual_ack_at + .02, timing={"capture_sequence": 2})
+        self.assertEqual([row["event"] for row in self._turn_lifecycle_records(messages)], ["submitted", "ack"])
+        sim.observe(sim.side, offset, span=.06, timing={"capture_sequence": 3})
+        sim.observe(sim.side, offset, span=.02, timing={"capture_sequence": 4})
+        rows = self._turn_lifecycle_records(messages)
+        self.assertEqual([r["event"] for r in rows],
+                         ["submitted", "ack", "first_post_ack_frame", "release_requested", "verified"])
+        self.assertEqual({r["request_id"] for r in rows}, {"1"})
+        self.assertAlmostEqual(float(rows[1]["monotonic_s"]), actual_ack_at, places=5)
+        self.assertEqual(rows[2]["frame"], "3")
+        self.assertEqual(rows[4]["matched_ack"], "1")
+        self.assertEqual(sim.keys.attacks, [sim.side])
+
+    def test_turn_trace_survives_role_pause_and_does_not_log_release_twice(self):
+        sim = Simulation(9197)
+        bot = sim.bot
+        bot.set_attack_pattern("normal", .12, .21)
+        bot.SMART_NORMAL_TURN_HOLD_MIN = bot.SMART_NORMAL_TURN_HOLD_MAX = .12
+        messages = []
+        bot.log = messages.append
+        offset = sim.sign * 42
+        sim.observe(other(sim.side), offset)
+        sim.observe(None, offset, span=.13, predicted_player=True)
+        sim.observe(None, offset, span=.10, predicted_player=True)
+        sim.observe(sim.side, offset, span=.12)
+        rows = self._turn_lifecycle_records(messages)
+        self.assertEqual([r["event"] for r in rows],
+                         ["submitted", "ack", "release_requested", "first_post_ack_frame", "verified"])
+        self.assertEqual({r["request_id"] for r in rows}, {"1"})
+        self.assertEqual(rows[2]["reason"], "role_unconfirmed")
+        self.assertEqual(rows[2]["hold_completed"], "1")
+        self.assertEqual(sim.keys.direction_presses, [sim.side])
+
+    def test_turn_replacement_and_timeout_close_the_correct_request(self):
+        sim = Simulation(9346)
+        bot = sim.bot
+        bot.set_attack_pattern("normal", .12, .21)
+        sim.keys.auto_ack = False
+        messages = []
+        bot.log = messages.append
+        sim.observe("left", 46)
+        sim.observe("right", -46, span=.08)
+        sim.observe("right", -46, span=.68)
+        rows = self._turn_lifecycle_records(messages)
+        self.assertEqual([(r["request_id"], r["reason"]) for r in rows if r["event"] == "cancelled"],
+                         [("1", "target_direction_changed"), ("2", "turn_timeout")])
+        self.assertEqual([r["request_id"] for r in rows if r["event"] == "release_requested"], ["1", "2"])
+        self.assertFalse(any(r["event"] == "ack" for r in rows))
 
     def test_normal_short_turn_still_waits_for_a_fresh_post_ack_frame(self):
         sim = Simulation(9173)

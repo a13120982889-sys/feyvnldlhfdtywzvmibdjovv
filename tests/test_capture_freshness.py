@@ -318,6 +318,73 @@ class CaptureConsumerTests(TestCase):
                 self.assertLessEqual(timing["yolo_started_ns"], timing["yolo_ready_ns"])
                 self.assertLessEqual(timing["yolo_ready_ns"], timing["published_ns"])
 
+    def test_provisional_excursion_keeps_frame_13029_boxes_in_preview_only(self):
+        from vision_module.standalone_role import RoleEstimateDiagnostic
+        from vision_module.vision_panel import PlayerState, VisionPanel
+
+        now = time.monotonic()
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        sample = frame_source.FrameSample(frame, 13029, 4, time.time(), now, now)
+        confirmed_box = (694, 508, 54, 68)
+        rows = ((.90, 592, 527, 67, 52), (.90, 772, 531, 54, 46))
+        map_id = "010004134"
+        state = PlayerState(
+            locked=True, predicted=True, last_confirmed_bbox=confirmed_box,
+            predicted_feet=(721, 576), prediction_source="held",
+            minimap_world_sample=(now, 100., 200.),
+            estimate_diagnostic=RoleEstimateDiagnostic("minimap_excursion_pending"),
+        )
+        stop = Event()
+        published = []
+
+        def observe(panel, _sample, _state, _inference):
+            published.append(VisionPanel.latest(panel))
+            stop.set()
+
+        def detect(_image, **_options):
+            detector.inference_count += 1
+            return None, rows
+
+        detector = SimpleNamespace(
+            cfg={}, has_self=True, loaded=True, available=True, inference_count=0,
+            reset_overlap=Mock(), detect=detect, minimap_box=None, preview_monsters=rows,
+        )
+        source = SimpleNamespace(
+            wait_for_new_sample=lambda _: sample, sample_issue=lambda _: "", capture_issue=lambda: "",
+        )
+        panel = SimpleNamespace(
+            frame_source=source, vision_on=True, cfg={}, _nearby_map=(map_id,), _worker_stop=stop,
+            _res_lock=Lock(), _reload_pending=False, _role_reset_pending=False,
+            _published_frame_observer=observe, _nearby_mob=Mock(), _frame_seq=0,
+            yolo=detector, yolo_frame_count=0, tracker=Mock(),
+            _cw_yolo_selected=lambda: True, _use_yolo=lambda: True,
+            _group_attack=True, attack_range_px=280, attack_box_h=78, visible=True,
+            _track_nameplate_player=Mock(return_value=state), _filter_monsters=Mock(),
+            _verify_pending=Mock(), _log=Mock(side_effect=lambda _: stop.set()),
+            _preview_needed=lambda: True, _prepare_preview=Mock(return_value=None),
+        )
+        panel._result_is_current = lambda: VisionPanel._result_is_current(panel)
+        VisionPanel._worker_run(panel, SimpleNamespace(source=source))
+        panel._log.assert_not_called()
+        panel._prepare_preview.assert_called_once_with(frame, state, rows)
+        panel._nearby_mob.preview_skeletons.assert_not_called()
+        panel.tracker.update.assert_not_called()
+        panel._verify_pending.assert_not_called()
+
+        result, = published
+        self.assertTrue(result["provisional_role_frame"])
+        self.assertEqual(result["player"].last_confirmed_bbox, confirmed_box)
+        self.assertEqual(result["player"].predicted_feet, state.predicted_feet)
+        self.assertIsNone(result["player"].minimap_world_sample)
+        self.assertIsNone(result["minimap_world_sample"])
+        self.assertTrue(result["group_observation_required"])
+        self.assertIsNone(result["group_observation"])
+        self.assertEqual(result["group_observations"], ())
+        self.assertEqual(result["group_hold_mobs"], ())
+        self.assertFalse(result["group_review_pending"])
+        self.assertIsNone(result["directional_observation"])
+        self.assertEqual(result["monsters"], [])
+
     def test_panel_withholds_previous_detection_until_new_source_publishes(self):
         methods = isolated_methods("vision_module/vision_panel.py", "VisionPanel",
                                    {"latest", "latest_nameplate_status", "_result_is_current"})
