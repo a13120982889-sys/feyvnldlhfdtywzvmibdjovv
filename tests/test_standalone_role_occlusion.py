@@ -217,6 +217,74 @@ class StandaloneRoleOcclusionTests(TestCase):
                 self.assertEqual(result.estimate_diagnostic.limit_s, .55 if enabled and direction == 0 else .20)
                 self.assertAlmostEqual(result.estimate_diagnostic.lock_age_s, .30)
 
+    def test_directional_stationary_world_window_is_positional_only(self):
+        self.tracker.geometry = SimpleNamespace(get=lambda _, data={"map_id": 1}: data, close=Mock())
+        self.world = 0.
+        self.world_context["horizontal_moving"] = False
+        self.world_prior.update(stationary=(True, True), yellow_moving=(False, False))
+        self.packet["yellow"] = True
+        confirmed = self.tracker.update(self.frame, 10., map_id="1", confirmed_map_id="1")
+        self.assertEqual(confirmed.bbox, BODY)
+        self.packet["observed"] = False
+        for age in (.24, .40, .549):
+            observation = self.tracker.update(
+                self.flash, 10. + age, map_id="1", confirmed_map_id="1", stationary_directional_combat=True)
+            self.assertEqual(observation.prediction_source, "world")
+            self.assertEqual(observation.last_bbox, BODY)
+            self.assertIsNone(observation.bbox)
+            self.assertIsNotNone(observation.minimap_world_sample)
+            self.assertTrue(observation.extended_world_estimate)
+            self.assertTrue(observation.directional_stationary_estimate)
+            self.assertEqual(observation.estimate_diagnostic.limit_s, .55)
+            self.assertIsNone(observation.world_prediction_age_s)
+            self.assertIsNone(observation.lost_stationary_owner)
+        expired = self.tracker.update(
+            self.flash, 10.551, map_id="1", confirmed_map_id="1", stationary_directional_combat=True)
+        self.assertEqual(expired.estimate_diagnostic.reason, "world_window_expired")
+        self.assertIsNone(expired.predicted_feet)
+        self.assertIsNone(expired.lost_stationary_owner)
+
+    def test_directional_stationary_window_drops_invalid_proof(self):
+        for case in ("permission revoked", "movement", "missing geometry", "wrong locked map",
+                     "stale yellow", "horizontal unknown", "yellow moving", "unverified stationarity",
+                     "camera drift", "identity conflict"):
+            with self.subTest(case=case):
+                self.tracker.calibration_scope = None
+                self.tracker.locator = self.tracker.key = None
+                self.tracker.geometry = SimpleNamespace(get=lambda _, data={"map_id": 1}: data, close=Mock())
+                self.packet = dict(name_loaded=True, observed=True, player_bbox=BODY, feet=FEET, yellow=True)
+                self.world = 0.
+                self.world_context = {"horizontal_moving": False}
+                self.world_prior = {"stationary": (True, True), "yellow_moving": (False, False)}
+                self.tracker.update(self.frame, 10., map_id="1", confirmed_map_id="1")
+                self.packet["observed"] = False
+                first = self.tracker.update(
+                    self.flash, 10.24, map_id="1", confirmed_map_id="1", stationary_directional_combat=True)
+                self.assertTrue(first.directional_stationary_estimate)
+                if case == "missing geometry":
+                    self.tracker.geometry.get = lambda _: None
+                if case == "stale yellow":
+                    self.world = .02
+                if case == "horizontal unknown":
+                    self.world_context["horizontal_moving"] = None
+                if case == "yellow moving":
+                    self.world_prior["yellow_moving"] = (False, True)
+                if case == "unverified stationarity":
+                    self.world_prior["stationary"] = (True, False)
+                if case == "camera drift":
+                    self.world_prior["screen"] = (FEET[0] + 22, FEET[1])
+                if case == "identity conflict":
+                    self.packet["conflicted"] = True
+                observation = self.tracker.update(
+                    self.flash, 10.36, map_id="1", confirmed_map_id="2" if case == "wrong locked map" else "1",
+                    stationary_directional_combat=case != "permission revoked",
+                    direction=1 if case == "movement" else 0)
+                self.assertIsNone(observation.predicted_feet)
+                self.assertIsNone(observation.lost_stationary_owner)
+                self.assertFalse(observation.directional_stationary_estimate)
+                if case != "identity conflict":
+                    self.assertEqual(observation.estimate_diagnostic.limit_s, .20)
+
     def test_lost_stationary_owner_requires_continuous_current_world_proof(self):
         for interruption in ("none", "missing world", "movement", "drift", "capture gap"):
             with self.subTest(interruption=interruption):

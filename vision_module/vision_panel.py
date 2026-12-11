@@ -622,6 +622,7 @@ class PlayerState:
     prediction_source: str = ""
     world_prediction_age_s: float | None = None
     extended_world_estimate: bool = False
+    directional_stationary_estimate: bool = False
     estimate_diagnostic: RoleEstimateDiagnostic | None = None
     lost_stationary_owner: tuple[tuple, float] | None = None
     world_prediction_limit_s: float = STATIONARY_WORLD_ESTIMATE_MAX_AGE
@@ -1099,7 +1100,9 @@ class VisionPanel:
                                              tomb_group_model_path=tomb_group_model if tomb_group_model.is_file() else None)
         self._maple_role = None
         self.role_direction = None
+        self.role_movement_active = None
         self._stationary_symmetric_combat_lease = None
+        self._stationary_directional_combat_lease = None
         self._raffle_gate = RafflePoseGate(self._log)
         # 预览/怪物识别共用的锚点。死区相机：玩家小幅抖动（放技能挥手、受击）不动镜头，
         # 只有玩家快走到框边才推镜头；这样预览不会抖，也不会把怪挤出识别区。
@@ -1214,6 +1217,7 @@ class VisionPanel:
             enabled = bool(enabled)
             if enabled != self._group_attack:
                 self._stationary_symmetric_combat_lease = None
+                self._stationary_directional_combat_lease = None
                 VisionPanel._clear_group_observations(self)
             self._group_attack = enabled
 
@@ -1227,6 +1231,32 @@ class VisionPanel:
             previous = getattr(self, "_stationary_symmetric_combat_lease", None)
             started = previous[0] if previous is not None and now < previous[1] else now
             self._stationary_symmetric_combat_lease = started, now + .25
+
+    def set_stationary_directional_combat(self, active: bool):
+        """Grant a short positional lease while a directional attack is stationary."""
+        with self._res_lock:
+            context = getattr(self, "_nearby_map", (None,))
+            source = getattr(self, "frame_source", None)
+            if not active or self._group_attack or not context[0] or source is None:
+                self._stationary_directional_combat_lease = None
+                return
+            now = time.monotonic()
+            previous = getattr(self, "_stationary_directional_combat_lease", None)
+            started = (previous[0] if previous is not None and now < previous[1]
+                       and previous[2] is context and previous[3] is source else now)
+            self._stationary_directional_combat_lease = started, now + .25, context, source
+
+    @staticmethod
+    def _directional_stationary_lease_active(panel, captured_mono):
+        lease = getattr(panel, "_stationary_directional_combat_lease", None)
+        movement = getattr(panel, "role_movement_active", None)
+        if (lease is None or captured_mono is None or not callable(movement)
+                or getattr(panel, "_group_attack", False)
+                or lease[2] is not getattr(panel, "_nearby_map", None)
+                or lease[3] is not getattr(panel, "frame_source", None)
+                or not lease[0] <= captured_mono <= time.monotonic() < lease[1]):
+            return False
+        return movement() is False
 
     def set_attack_range(self, px, box_h=None):
         """脚本里改了攻击距离就调这里，预览窗口的红框会跟着变长变短。
@@ -1618,6 +1648,7 @@ class VisionPanel:
             frame, now, map_id=self._preview_overlap_map_id(getattr(self, "frame_source", None)), proposals=proposals,
             minimap_box=self.yolo.minimap_box if detected is not None else None,
             stationary_symmetric_combat=stationary_combat,
+            stationary_directional_combat=VisionPanel._directional_stationary_lease_active(self, now),
             confirmed_map_id=self._nearby_map[0],
             **({"direction": self.role_direction()} if callable(getattr(self, "role_direction", None)) else {}),
         )
@@ -1646,6 +1677,7 @@ class VisionPanel:
                 world_prediction_age_s=getattr(tracked, "world_prediction_age_s", None),
                 world_prediction_limit_s=getattr(tracked, "world_prediction_limit_s", STATIONARY_WORLD_ESTIMATE_MAX_AGE),
                 extended_world_estimate=getattr(tracked, "extended_world_estimate", False),
+                directional_stationary_estimate=getattr(tracked, "directional_stationary_estimate", False),
                 estimate_diagnostic=estimate_diagnostic,
                 lost_stationary_owner=getattr(tracked, "lost_stationary_owner", None),
             )
@@ -1763,6 +1795,8 @@ class VisionPanel:
                             if previous_sample_epoch != sample.epoch:
                                 if previous_sample_epoch is not None:
                                     self._nearby_mob.reset()
+                                    with self._res_lock:
+                                        self._stationary_directional_combat_lease = None
                                 previous_sample_epoch = sample.epoch
                                 VisionPanel._close_maple_role(self)
                                 player_hint = player_reference = None
@@ -2184,6 +2218,9 @@ class VisionPanel:
                         if (self._role_reset_pending or source is not self.frame_source
                                 or context is not self._nearby_map
                                 or sample is not None and source.sample_issue(sample)):
+                            continue
+                        if (getattr(st, "directional_stationary_estimate", False)
+                                and not VisionPanel._directional_stationary_lease_active(self, capture_mono)):
                             continue
                         self._cap_failed = False
                         self._cap_fail_streak = 0
@@ -2830,6 +2867,11 @@ class VisionPanel:
             player = self.last_state if current else None
             estimate_diagnostic = getattr(player, "estimate_diagnostic", None)
             minimap_world_sample = getattr(player, "minimap_world_sample", None)
+            if (getattr(player, "directional_stationary_estimate", False)
+                    and not VisionPanel._directional_stationary_lease_active(
+                        self, (timing or {}).get("captured_mono", 0.))):
+                player = None
+                role_result = "directional_stationary_lease_revoked"
             lease = getattr(self, "_stationary_symmetric_combat_lease", None)
             active_since = lease[0] if lease is not None and time.monotonic() < lease[1] else float("inf")
             if (getattr(player, "world_prediction_age_s", None) is not None
@@ -2905,6 +2947,7 @@ class VisionPanel:
         with self._res_lock:
             self._role_refresh_pending = refresh_appearance
             self._role_reset_pending = True
+            self._stationary_directional_combat_lease = None
             self._result_source = None
 
     def select_monsters(self):MonsterDialog(self.parent,self.monster,self.reload)
@@ -2921,6 +2964,7 @@ class VisionPanel:
         context = (str(map_id),) if map_id is not None else (None,)
         with self._res_lock:
             if context != self._nearby_map:
+                self._stationary_directional_combat_lease = None
                 self._nearby_map = context
 
     def set_preview_overlap_map(self, context):

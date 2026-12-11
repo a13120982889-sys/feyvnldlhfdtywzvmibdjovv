@@ -103,6 +103,9 @@ class KeyRecorder:
     def get_pressed(self):
         return list(self.held)
 
+    def movement_active(self):
+        return bool({"left", "right", "up", "down"} & self.held)
+
     def last_direction_press(self):
         return self.ack
 
@@ -1454,7 +1457,7 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         obscured_at(.20)
         return sim, pressed, obscured_at
 
-    def test_tomb_occlusion_taps_toward_route_once_after_fresh_same_floor_proof(self):
+    def test_tomb_occlusion_taps_toward_route_after_fresh_same_floor_proof(self):
         sim, pressed, obscured_at = self._start_tomb_route_lost_wait()
         bot = sim.bot
         original_target = bot.tgt
@@ -1467,7 +1470,7 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         self.assertEqual(pressed, ["s", "right"])
         self.assertEqual(bot.tgt, original_target)
         self.assertEqual(sim.observe("right", None, span=.10, update_bot=True)["event"], "nav_horiz")
-        self.assertIsNone(bot._route_recovery_deadline)
+        self.assertEqual(bot._route_recovery_attempts, 0)
 
     def test_tomb_route_recovery_uses_the_left_waypoint_over_the_longer_runway(self):
         sim, pressed, obscured_at = self._start_tomb_route_lost_wait()
@@ -1476,9 +1479,56 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         self.assertEqual(obscured_at(2.33, world_x=350.)["event"], "smart_recover_role")
         self.assertEqual(pressed, ["s", "left"])
 
+    def test_tomb_route_recovery_cross_level_target_keeps_horizontal_motion(self):
+        for nearby in (False, True):
+            with self.subTest(nearby=nearby):
+                sim, pressed, obscured_at = self._start_tomb_route_lost_wait()
+                bot = sim.bot
+                x = sim.x if nearby else sim.x + 76
+                bot.layers.append({"waypoints": [(x, 90)]})
+                bot.tgt = (x, 90)
+                bot._move_dir = "left"
+                self.assertEqual(obscured_at(2.21)["event"], "smart_wait_role")
+                self.assertEqual(obscured_at(2.35)["event"], "smart_recover_role")
+                self.assertEqual(pressed, ["s", "left" if nearby else "right"])
+                self.assertEqual(bot.tgt, (x, 90))
+
+    def test_tomb_route_recovery_uses_safe_opposite_with_fresh_direction_proof(self):
+        sim, pressed, obscured_at = self._start_tomb_route_lost_wait()
+        bot = sim.bot
+        self.assertEqual(obscured_at(2.21)["event"], "smart_wait_role")
+        bot._route_recovery_terrain["ladder_ropes"].append({"x": 640, "y1": 115, "y2": 195})
+        self.assertEqual(obscured_at(2.33)["event"], "smart_wait_role")
+        self.assertEqual(obscured_at(2.46)["event"], "smart_recover_role")
+        self.assertEqual(pressed, ["s", "left"])
+
+    def test_tomb_route_recovery_retries_once_without_rearming_from_new_deadline(self):
+        sim, pressed, obscured_at = self._start_tomb_route_lost_wait()
+        bot = sim.bot
+        self.assertEqual(obscured_at(2.21)["event"], "smart_wait_role")
+        self.assertEqual(obscured_at(2.36)["event"], "smart_recover_role")
+        self.assertEqual(obscured_at(3.25)["event"], "smart_wait_role")
+        self.assertEqual(obscured_at(3.32, sampled_at=3.25)["event"], "smart_wait_role")
+        self.assertEqual(obscured_at(3.40)["event"], "smart_wait_role")
+        self.assertEqual(obscured_at(3.54, sampled_at=3.40)["event"], "smart_wait_role")
+        self.assertEqual(pressed, ["s", "right"])
+        self.assertEqual(obscured_at(3.59)["event"], "smart_recover_role")
+        self.assertEqual(pressed, ["s", "right", "right"])
+
+        bot._smart_role_wait_deadline = sim.clock.now + .10
+        self.assertEqual(obscured_at(4.60)["event"], "smart_wait_role")
+        self.assertEqual(obscured_at(4.75)["event"], "smart_wait_role")
+        stale = sim.clock.now - .30
+        self.assertEqual(sim.observe("right", None, span=.04, captured_at=stale, update_bot=True)["event"],
+                         "smart_wait_role")
+        self.assertEqual(pressed, ["s", "right", "right"])
+        self.assertEqual(bot._route_recovery_attempts, 2)
+        self.assertEqual(sim.observe("right", None, span=.06, update_bot=True)["event"], "nav_horiz")
+        self.assertEqual(bot._route_recovery_attempts, 0)
+
     def test_tomb_route_recovery_rejects_unproven_or_unsafe_motion(self):
         for case in ("cliff", "rope", "portal", "jump point", "stale", "moving", "held",
-                     "new stream", "wrong map", "no topology", "different floor", "buff", "board jump"):
+                     "new stream", "wrong map", "no topology", "buff", "board jump"):
             with self.subTest(case=case):
                 sim, pressed, obscured_at = self._start_tomb_route_lost_wait()
                 bot = sim.bot
@@ -1486,13 +1536,13 @@ class CombatHandoffSimulationTest(unittest.TestCase):
                 self.assertEqual(obscured_at(2.21)["event"], "smart_wait_role")
                 sample = {}
                 if case == "cliff":
-                    terrain["segments"][0]["x2"] = 630
+                    terrain["segments"][0].update(x1=570, x2=630)
                 elif case == "rope":
-                    terrain["ladder_ropes"].append({"x": 640, "y1": 115, "y2": 195})
+                    terrain["ladder_ropes"].append({"x": 600, "y1": 115, "y2": 195})
                 elif case == "portal":
-                    terrain["portals"].append({"x": 640, "y": 195, "type": 2})
+                    terrain["portals"].append({"x": 600, "y": 195, "type": 2})
                 elif case == "jump point":
-                    bot.map_cfg["jump_points"] = [{"x": sim.x + 4, "y": 100}]
+                    bot.map_cfg["jump_points"] = [{"x": sim.x, "y": 100}]
                 elif case == "stale":
                     sample["sampled_at"] = 2.
                 elif case == "moving":
@@ -1505,9 +1555,6 @@ class CombatHandoffSimulationTest(unittest.TestCase):
                     sample["map_id"] = "010004135"
                 elif case == "no topology":
                     terrain.pop("ladder_ropes")
-                elif case == "different floor":
-                    bot.layers.append({"waypoints": [(sim.x + 76, 90)]})
-                    bot.tgt = (sim.x + 76, 90)
                 elif case == "buff":
                     bot._buff_cast_until = sim.clock.now + 1.
                 else:

@@ -66,6 +66,7 @@ class RoleObservation:
     world_prediction_age_s: float | None = None
     world_prediction_limit_s: float = STATIONARY_WORLD_ESTIMATE_MAX_AGE
     extended_world_estimate: bool = False
+    directional_stationary_estimate: bool = False
     estimate_diagnostic: RoleEstimateDiagnostic | None = None
     lost_stationary_owner: tuple[tuple, float] | None = None
 
@@ -452,12 +453,14 @@ class StandaloneRoleTracker:
         x, y = point
         return (round(x - width / 2), round(y - height), width, height), max(age, anchor_age)
 
-    def _occluded(self, frame, now, packet, prior, *, stationary_symmetric_combat=False, direction=0):
+    def _occluded(self, frame, now, packet, prior, *, stationary_symmetric_combat=False,
+                  stationary_directional_combat=False, direction=0):
         age = now - self.last_lock
+        directional = stationary_directional_combat and not stationary_symmetric_combat
         stationary_blocker = ""
         if direction != 0:
             stationary_blocker = "movement_input"
-        elif not stationary_symmetric_combat:
+        elif not (stationary_symmetric_combat or directional):
             stationary_blocker = "stationary_lease_unavailable"
         max_age = _OCCLUSION_SECONDS if stationary_blocker else STATIONARY_WORLD_ESTIMATE_MAX_AGE
         anchor_age = prior.get("anchor_age")
@@ -484,7 +487,8 @@ class StandaloneRoleTracker:
             confirmed_bbox=self.last_box, stationary_axes=prior.get("stationary"),
             stationary_age_s=prior.get("stationary_age_s"), yellow_moving_axes=prior.get("yellow_moving"),
             horizontal_moving=context.get("horizontal_moving"), direction=direction,
-            stationary_combat_lease=stationary_symmetric_combat, history_count=len(history),
+            stationary_combat_lease=stationary_symmetric_combat or directional,
+            stationary_directional_combat_lease=directional, history_count=len(history),
             history_span_s=history[-1][0] - history[0][0] if history else None,
             history_max_gap_s=max((right[0] - left[0] for left, right in zip(history, history[1:])), default=None),
             confirmed_world_anchor_present=anchor is not None,
@@ -540,7 +544,8 @@ class StandaloneRoleTracker:
             elif not prior.get("estimated") or not prior.get("anchored") or projection_delta is None:
                 world_blocker = "world_anchor_invalid"
 
-        if not world_blocker and stationary_blocker in ("", "minimap_motion_unverified", "stationarity_unverified"):
+        if stationary_symmetric_combat and not world_blocker and stationary_blocker in (
+                "", "minimap_motion_unverified", "stationarity_unverified"):
             jitter_projection = self._combat_jitter_projection(context, prior, now, native_stamp, trace, anchor)
             trace["jitter_projected_feet"] = jitter_projection
             if trace["jitter_mode"] == "awaiting_settle":
@@ -568,8 +573,14 @@ class StandaloneRoleTracker:
                 trace["jitter_reject_reason"] = "jitter_projection_out_of_frame"
         if not world_blocker and not bounded(point):
             world_blocker = "world_projection_drift"
+        if directional:
+            if not (world_blocker or stationary_blocker) and projection_delta > _LOST_STATIONARY_MAX_SCREEN_SHIFT:
+                stationary_blocker = "directional_stationary_projection_drift"
+            if stationary_blocker or world_blocker:
+                max_age = _OCCLUSION_SECONDS
 
         hold_anchor = (
+            not directional and
             stationary_blocker in ("minimap_motion_unverified", "stationarity_unverified")
             and not world_blocker and age <= STATIONARY_WORLD_ESTIMATE_MAX_AGE
             and projection_delta is not None and projection_delta <= _LOST_STATIONARY_MAX_SCREEN_SHIFT
@@ -578,7 +589,7 @@ class StandaloneRoleTracker:
             and self._can_hold_stationary_anchor(context, prior, now, measured_feet, allow_nudge=True)
         )
         lost_owner = None
-        if (not stationary_blocker and not world_blocker
+        if (stationary_symmetric_combat and not stationary_blocker and not world_blocker
                 and anchor_age is not None and 0 <= anchor_age <= LOST_STATIONARY_S_MAX_AGE):
             lost_owner = self._lost_stationary_owner(context, now, point, age, anchor_age,
                                                      stationary_jitter=stationary_jitter)
@@ -608,9 +619,9 @@ class StandaloneRoleTracker:
         if not world_blocker and (not extended or not stationary_blocker):
             trace["applied_projected_feet"] = tuple(point)
             return estimate("world_prediction", **options, predicted_feet=tuple(point), prediction_source="world",
-                            world_prediction_age_s=age if not stationary_blocker else None,
-                            world_prediction_limit_s=max_age,
-                            extended_world_estimate=extended)
+                            world_prediction_age_s=age if stationary_symmetric_combat and not stationary_blocker else None,
+                            world_prediction_limit_s=max_age, extended_world_estimate=extended,
+                            directional_stationary_estimate=directional and extended)
         if extended:
             return estimate(world_blocker or stationary_blocker, lost_stationary_owner=lost_owner)
         if self._white_flash(previous, frame, self.last_box):
@@ -621,7 +632,7 @@ class StandaloneRoleTracker:
         return estimate("short_position_hold", **options)
 
     def update(self, frame, now, *, map_id=None, proposals=(), minimap_box=None, direction=0, stream_epoch=None,
-               stationary_symmetric_combat=False, confirmed_map_id=None):
+               stationary_symmetric_combat=False, stationary_directional_combat=False, confirmed_map_id=None):
         profile, owner, facing_confirmed = self.assets.active()
         scope = profile, map_id, tuple(frame.shape[:2]), stream_epoch
         if scope != self.calibration_scope:
@@ -715,9 +726,15 @@ class StandaloneRoleTracker:
         bbox, feet = packet.get("player_bbox"), packet.get("feet")
         if (not packet.get("name_loaded") or not packet.get("observed") or bbox is None or feet is None
                 or not detector.player_localization_is_fresh()):
+            # Directional estimates require current yellow position on the confirmed map.
+            # The positional extension does not mint combat proof for an estimated or lost frame.
+            directional = (stationary_directional_combat and minimap_world is not None
+                           and isinstance(geometry, dict) and map_id is not None
+                           and all(value is not None and str(value).lstrip("0") == str(map_id).lstrip("0")
+                                   for value in (confirmed_map_id, geometry.get("map_id"), context.get("map_id"))))
             occluded = self._occluded(
                 frame, now, packet, prior, stationary_symmetric_combat=stationary_symmetric_combat,
-                direction=direction)
+                stationary_directional_combat=directional, direction=direction)
             occlusion_diagnostic = occluded["estimate_diagnostic"]
             if (occlusion_diagnostic.stationary_blocker == "minimap_outlier_pending"
                     or occlusion_diagnostic.reason == "stationary_anchor_hold"):

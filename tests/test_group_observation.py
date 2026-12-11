@@ -435,6 +435,54 @@ class GroupObservationTests(TestCase):
             self.assertIsNone(panel.latest()["group_observation"])
             self.assertIsNone(panel.latest()["player"])
 
+    def test_directional_stationary_estimate_revokes_without_creating_combat_proof(self):
+        panel = VisionPanel.__new__(VisionPanel)
+        panel._res_lock = Lock()
+        panel._group_attack = panel._result_group_attack = False
+        panel._result_is_current = Mock(return_value=True)
+        panel._nearby_map = ("010004134",)
+        panel._result_map = panel._nearby_map
+        panel.frame_source = object()
+        panel.role_movement_active = Mock(return_value=False)
+        panel._stationary_directional_combat_lease = None
+        panel.last_monsters = []
+        panel.last_frame_ts = panel._last_capture_ts = 40.
+        panel._result_timing = {"captured_mono": 20.03}
+        diagnostic = RoleEstimateDiagnostic("world_prediction", lock_age_s=.42, limit_s=.55)
+        panel.last_state = PlayerState(locked=True, predicted=True, predicted_feet=(8, 11),
+                                       extended_world_estimate=True, directional_stationary_estimate=True,
+                                       estimate_diagnostic=diagnostic)
+        with patch("vision_module.vision_panel.time.monotonic", return_value=20.) as monotonic:
+            panel.set_stationary_directional_combat(True)
+            monotonic.return_value = 20.05
+            current = panel.latest()
+            self.assertIs(current["player"], panel.last_state)
+            self.assertIsNone(current["group_observation"])
+            self.assertIsNone(current["directional_observation"])
+            panel.role_movement_active.return_value = True
+            moving = panel.latest()
+            self.assertIsNone(moving["player"])
+            self.assertEqual(moving["role_estimate_result"], "directional_stationary_lease_revoked")
+            self.assertIs(moving["role_estimate_diagnostic"], diagnostic)
+            panel.set_stationary_directional_combat(False)
+            panel.role_movement_active.return_value = False
+            panel.set_stationary_directional_combat(True)
+            self.assertIsNone(panel.latest()["player"])  # Existing capture predates the new lease.
+            panel._result_timing["captured_mono"] = 20.06
+            monotonic.return_value = 20.07
+            self.assertIs(panel.latest()["player"], panel.last_state)
+            for blocker in ("new source", "new map", "expired"):
+                with self.subTest(blocker=blocker):
+                    old_source, old_context = panel.frame_source, panel._nearby_map
+                    if blocker == "new source":
+                        panel.frame_source = object()
+                    elif blocker == "new map":
+                        panel._nearby_map = ("010004135",)
+                    else:
+                        monotonic.return_value = 20.32
+                    self.assertIsNone(panel.latest()["player"])
+                    panel.frame_source, panel._nearby_map = old_source, old_context
+
     def test_history_is_bounded_distinct_scoped_and_separate_from_latest_frame(self):
         panel = VisionPanel.__new__(VisionPanel)
         panel._res_lock = Lock()

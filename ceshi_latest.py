@@ -4153,6 +4153,10 @@ class KeyCtrl:
         with self._pressed_lock:
             return list(self._pressed)
 
+    def movement_active(self):
+        with self._pressed_lock, self._tl:
+            return bool(MOVEMENT_KEYS & (self._pressed | self._human_tap_down))
+
     def stop_writer(self):
         # 退出时由同一个写线程按序派发剩余抬键，包括它已经取出的那一批。
         with self._writer_lifecycle_lock:
@@ -5281,8 +5285,7 @@ class AutoBot:
         self._subway_recovery_terrain = None
         self._subway_recovery_deadline = None
         self._route_recovery_terrain = None
-        self._route_recovery_probe = None
-        self._route_recovery_deadline = None
+        self._reset_route_recovery()
         self._tgt_repick_after = 0.0
         # ===== 视觉智能打怪（替代脚本的眼睛） =====
         self.vision_enabled = True       # 视觉识别开关
@@ -7052,6 +7055,25 @@ class AutoBot:
                 and self._smart_turn_request is None and not self.kc.board_jump_active()
                 and not MOVEMENT_KEYS.intersection(self.kc.get_pressed()))
 
+    def _stationary_directional_combat(self):
+        """站定连打时短暂保留定位依据，出手仍由同帧怪框证据决定。"""
+        if (not self.run or not self.vision_enabled or not self.smart_monster or not self._smart_active
+                or self.attack_pattern != "normal" or self.stand_mode or self.blind_attack
+                or self.st != self.CRUISE or self.sub_st not in (None, self.NAV_HORIZ) or self._jp_seq
+                or self._smart_turn_request is not None or self._smart_released_turn is not None
+                or self.kc.board_jump_active() or self.kc.movement_active()):
+            return False
+        contact = self._directional_contact
+        vision = self._vision or {}
+        now = time.monotonic()
+        return (contact is not None and self._smart_prev_inrange
+                and 0 <= now - self._smart_inrange_t <= .75
+                and 0 <= now - contact.submitted_at <= 1.5
+                and 0 < contact.ack[1] <= now - .12
+                and contact.map_id == vision.get("map_id")
+                and contact.capture_epoch == (vision.get("timing") or {}).get("capture_epoch")
+                and self._smart_attack_face == contact.ack[0] and self.kc.last_direction_press() == contact.ack)
+
     def _symmetric_group_min_targets(self, vision):
         overrides = (getattr(self, "cfg", None) or {}).get("group_min_targets_by_map", {})
         if isinstance(overrides, dict) and overrides.get(vision.get("map_id")) == 1:
@@ -7540,11 +7562,15 @@ class AutoBot:
                 if self._subway_recovery_deadline == role_wait_deadline:
                     self._log_combat_sample("地铁遮挡脱困后重新确认人物", player, None)
                     self._subway_recovery_deadline = None
-                if self._route_recovery_deadline == role_wait_deadline:
-                    self._log_combat_sample("遮挡脱困后重新确认人物", player, None)
-                self._route_recovery_deadline = self._route_recovery_probe = None
                 self._smart_role_wait_deadline = role_wait_deadline = None
         if role_confirmed:
+            if (self._route_recovery_attempts or self._route_recovery_probe is not None
+                    or self._route_recovery_log_after):
+                role_stamp = vision.get("capture_ts", vision.get("frame_ts", 0.0))
+                if 0 <= wall_now - role_stamp <= .25:
+                    if self._route_recovery_attempts:
+                        self._log_combat_sample("遮挡脱困后重新确认人物", player, None)
+                    self._reset_route_recovery()
             self._directional_world_repeat_used = False
         if not role_confirmed and role_wait_deadline is None and self._smart_active:
             self._smart_role_wait_deadline = role_wait_deadline = now + 2.0
@@ -7596,13 +7622,17 @@ class AutoBot:
                 diagnostic = vision.get("role_estimate_diagnostic")
                 released = self._smart_released_turn
                 turn_state = "-" if released is None else ("completed" if released[2] else "incomplete")
+                lock_age = getattr(diagnostic, "lock_age_s", None)
+                limit = getattr(diagnostic, "limit_s", None)
                 self._log_directional_wait(
                     "role_unconfirmed", now, player,
                     detail=(f" estimate_reason={getattr(diagnostic, 'reason', '') or '-'}"
                             f" world_blocker={getattr(diagnostic, 'world_blocker', '') or '-'}"
                             f" stationary_blocker={getattr(diagnostic, 'stationary_blocker', '') or '-'}"
                             f" directional_observation={int(vision.get('directional_observation') is not None)}"
-                            f" released_turn={turn_state}"))
+                            f" released_turn={turn_state}"
+                            f" estimate_lock_age_ms={round(lock_age * 1000) if lock_age is not None else '-'}"
+                            f" estimate_window_ms={round(limit * 1000) if limit is not None else '-'}"))
             return {"event": "smart_hold"}
         pbox = player.bbox
         pcx = pbox[0] + pbox[2] * 0.5
@@ -8032,6 +8062,7 @@ class AutoBot:
         self._smart_turn_retry_at.clear()
         self._smart_turn_next_press_at.clear()
         self._directional_wait_log_at.clear()
+        self._reset_route_recovery()
         self._hp_attack_until = 0.0
         self._last_dash_t = 0; self._next_dash_time = 0
         self.kt = None; self.attack_phase = 0; self.attack_dir = None
@@ -8076,6 +8107,7 @@ class AutoBot:
         self._stand_attack_jump_until = 0.0
         self._smart_reset_turn()
         self._smart_verified_turn = None
+        self._reset_route_recovery()
         self._hp_attack_until = 0.0
         try:
             self.kc.release_all()
@@ -9605,72 +9637,6 @@ class AutoBot:
                                 detail=f"side={direction} dot=({x},{y}) world=({world_x:.0f},{dot_world_y:.0f})")
         return True
 
-    def _route_lost_role_recovery(self, position):
-        """One same-floor tap toward the route after a confirmed vision timeout."""
-        terrain = self._route_recovery_terrain
-        deadline = self._smart_role_wait_deadline
-        now = time.monotonic()
-        previous, self._route_recovery_probe = self._route_recovery_probe, None
-        if (terrain is None or deadline is None or now < deadline or self._route_recovery_deadline == deadline
-                or self.stand_mode or self.sub_st != self.NAV_HORIZ or not self.tgt or self._jp_seq
-                or not .70 <= self._dot_confidence <= 1.0 or not 0 <= now - self._dot_sample_at <= .25
-                or now < max(self._buff_cast_until, self._smart_burst_until,
-                             self._attack_jump_until, self._stand_attack_jump_until)
-                or self.kc.get_pressed() or self.kc.board_jump_active()):
-            return False
-        vision = self._vision or {}
-        player = self._vision_player()
-        map_id = vision.get("map_id")
-        timing = vision.get("timing") or {}
-        sample = vision.get("minimap_world_sample")
-        if (not map_id or map_id == "010003068" or terrain.get("map_id") != map_id
-                or (self.map_cfg or {}).get("cw_map_id") != map_id
-                or terrain.get("source_pack", {}).get("matches_installed") is not True
-                or self._combat_player_status(player) != "lost" or sample is None):
-            return False
-        try:
-            stamp, world_x, dot_world_y = sample
-            if (not all(math.isfinite(value) for value in sample) or not 0 <= now - stamp <= .25
-                    or abs(self._dot_sample_at - stamp) > .16
-                    or timing.get("captured_mono") != stamp or timing.get("capture_epoch") is None):
-                return False
-            x, y = position
-            target_x, target_y = self.tgt
-            mag = terrain["minimap"]["mag"]
-            if (not all(math.isfinite(value) for value in (x, y, target_x, target_y, mag))
-                    or not 0 <= mag <= 6 or abs(target_x - x) <= self.ARRIVE_X_THRESHOLD
-                    or self._layer_of(y) != self._layer_of(target_y)):
-                return False
-            world_per_pixel = 2 ** mag
-            sign = 1 if target_x > x else -1
-            jump_margin = self.JP_ARRIVE_PX
-            if any(abs(point["y"] - y) <= jump_margin
-                   and -jump_margin <= (point["x"] - x) * sign <= 64 / world_per_pixel + jump_margin
-                   for point in (self.map_cfg or {}).get("jump_points", ())):
-                return False
-        except (KeyError, OverflowError, TypeError, ValueError):
-            return False
-
-        if not self._route_recovery_runway(terrain, world_x, dot_world_y, sign, world_per_pixel):
-            return False
-        scope = (deadline, map_id, timing["capture_epoch"], sign)
-        self._route_recovery_probe = (scope, stamp, world_x, dot_world_y)
-        if previous is None or previous[0] != scope:
-            return False
-        _, last_stamp, last_x, last_y = previous
-        if not 0 <= stamp - last_stamp <= .25 or max(abs(world_x - last_x), abs(dot_world_y - last_y)) > world_per_pixel * .5:
-            return False
-        if stamp - last_stamp < .07:
-            self._route_recovery_probe = previous
-            return False
-
-        direction = "right" if sign > 0 else "left"
-        self.kc.tap(direction)
-        self._route_recovery_deadline = deadline
-        self._log_combat_sample("遮挡脱困，沿巡航方向轻移一次", player, None,
-                                detail=f"side={direction} dot=({x},{y}) world=({world_x:.0f},{dot_world_y:.0f})")
-        return True
-
     @staticmethod
     def _route_recovery_runway(terrain, world_x, dot_world_y, sign, world_per_pixel):
         from cw_route_preview import _horizontal_span_contains
@@ -9710,6 +9676,106 @@ class AutoBot:
             return True
         except (KeyError, OverflowError, TypeError, ValueError):
             return False
+
+    def _reset_route_recovery(self):
+        self._route_recovery_probe = None
+        self._route_recovery_attempts = 0
+        self._route_recovery_next_at = 0.0
+        self._route_recovery_log_after = 0.0
+
+    def _log_route_recovery_wait(self, now, player, reason):
+        if now >= self._route_recovery_log_after:
+            self._route_recovery_log_after = now + 1.5
+            self._log_combat_sample("遮挡脱困等待", player, None, detail=f" blocker={reason}")
+
+    def _route_lost_role_recovery(self, position):
+        """只在已验证的当前平台上轻移，整段失锁最多两次。"""
+        terrain = self._route_recovery_terrain
+        deadline = self._smart_role_wait_deadline
+        now = time.monotonic()
+        previous, self._route_recovery_probe = self._route_recovery_probe, None
+        if (deadline is None or now < deadline or self._route_recovery_attempts >= 2
+                or now < self._route_recovery_next_at or self._smart_active
+                or self.stand_mode or self.sub_st != self.NAV_HORIZ or not self.tgt or self._jp_seq
+                or now < max(self._buff_cast_until, self._smart_burst_until,
+                             self._attack_jump_until, self._stand_attack_jump_until)
+                or self.kc.get_pressed() or self.kc.board_jump_active()):
+            return False
+        vision = self._vision or {}
+        player = self._vision_player()
+        map_id = vision.get("map_id")
+        timing = vision.get("timing") or {}
+        sample = vision.get("minimap_world_sample")
+        route_map_id = (self.map_cfg or {}).get("cw_map_id")
+        if "010003068" in (map_id, route_map_id) or self._combat_player_status(player) != "lost":
+            return False
+        if not map_id or map_id != route_map_id:
+            self._log_route_recovery_wait(now, player, "unverified_map")
+            return False
+        if (terrain is None or terrain.get("map_id") != map_id
+                or terrain.get("source_pack", {}).get("matches_installed") is not True):
+            self._log_route_recovery_wait(now, player, "unverified_terrain")
+            return False
+        if not .70 <= self._dot_confidence <= 1.0 or not 0 <= now - self._dot_sample_at <= .25:
+            self._log_route_recovery_wait(now, player, "unreliable_minimap_dot")
+            return False
+        if sample is None:
+            self._log_route_recovery_wait(now, player, "missing_minimap_world")
+            return False
+        try:
+            stamp, world_x, dot_world_y = sample
+            if (not all(math.isfinite(value) for value in sample) or not 0 <= now - stamp <= .25
+                    or abs(self._dot_sample_at - stamp) > .16
+                    or timing.get("captured_mono") != stamp or timing.get("capture_epoch") is None):
+                self._log_route_recovery_wait(now, player, "stale_or_mismatched_world_sample")
+                return False
+            if self._route_recovery_attempts and stamp < self._route_recovery_next_at:
+                return False
+            x, y = position
+            target_x, target_y = self.tgt
+            mag = terrain["minimap"]["mag"]
+            if (not all(math.isfinite(value) for value in (x, y, target_x, target_y, mag))
+                    or not 0 <= mag <= 6):
+                return False
+            world_per_pixel = 2 ** mag
+            current_layer = self._layer_of(y)
+            preferred_side = ((1 if target_x > x else -1) if abs(target_x - x) > self.ARRIVE_X_THRESHOLD
+                              else (-1 if self._move_dir == "left" else 1))
+            jump_margin = self.JP_ARRIVE_PX
+            for sign in (preferred_side, -preferred_side):
+                if any(abs(point["y"] - y) <= jump_margin
+                       and -jump_margin <= (point["x"] - x) * sign <= 64 / world_per_pixel + jump_margin
+                       for point in (self.map_cfg or {}).get("jump_points", ())):
+                    continue
+                if self._route_recovery_runway(terrain, world_x, dot_world_y, sign, world_per_pixel):
+                    break
+            else:
+                self._log_route_recovery_wait(now, player, "no_safe_runway")
+                return False
+        except (KeyError, OverflowError, TypeError, ValueError):
+            return False
+
+        scope = (deadline, map_id, timing["capture_epoch"], current_layer, sign)
+        self._route_recovery_probe = (scope, stamp, world_x, dot_world_y)
+        if previous is None or previous[0] != scope:
+            return False
+        _, last_stamp, last_x, last_y = previous
+        if not 0 <= stamp - last_stamp <= .25 or max(abs(world_x - last_x), abs(dot_world_y - last_y)) > world_per_pixel * .5:
+            return False
+        if stamp - last_stamp < .07:
+            self._route_recovery_probe = previous
+            return False
+
+        direction = "right" if sign > 0 else "left"
+        self.kc.tap(direction)
+        self._route_recovery_attempts += 1
+        self._route_recovery_next_at = now + .90
+        self._route_recovery_probe = None
+        self._log_combat_sample("遮挡脱困，本层轻移", player, None,
+                                detail=(f" trial={self._route_recovery_attempts}/2 side={direction}"
+                                        f" layer={current_layer} target_layer={self._layer_of(target_y)}"
+                                        f" dot=({x},{y}) world=({world_x:.0f},{dot_world_y:.0f})"))
+        return True
 
     def _cruise(self, ok, p):
         r = {"event":"cruising"}
@@ -9984,6 +10050,10 @@ class AutoBot:
                         return {"event": "smart_recover_role"}
                 if smart["event"] != "smart_wait_role" or not (ok and p and was_horizontal):
                     self._route_recovery_probe = None
+                    if (smart["event"] == "smart_wait_role" and self._route_recovery_attempts < 2
+                            and (self.map_cfg or {}).get("cw_map_id") != "010003068"):
+                        blocker = "minimap_position_unavailable" if not (ok and p) else "non_horizontal_nav"
+                        self._log_route_recovery_wait(time.monotonic(), self._vision_player(), blocker)
                 return smart
         else:
             # ★ 爬绳状态：不跑智能打怪，但必须把它自己的状态清干净。
@@ -18100,6 +18170,7 @@ class App:
                     held = self.bot.kc.get_pressed()
                     return int("right" in held) - int("left" in held)
                 panel.role_direction = role_direction
+                panel.role_movement_active = self.bot.kc.movement_active
                 self.vision_panel = panel
                 panel.set_group_attack(self.bot.attack_pattern == "group")
                 locked_map = self._map_title_catalog.get(self._workshop_locked_map(), {})
@@ -19423,6 +19494,8 @@ class App:
     def _stop(self):
         self._capture_run_paused = False
         self.bot.stop()
+        if self.vision_panel is not None:
+            self.vision_panel.set_stationary_directional_combat(False)
         self._stop_lie()          # 脚本停止 -> 测谎提醒也停
         self.btn_start.config(state="normal", text="开始")
         self.btn_stop.config(state="disabled")
@@ -19627,6 +19700,8 @@ class App:
             actions_ready = self.bot.run and self._capture_actions_ready()
             if self.vision_panel is not None:
                 self.vision_panel.set_stationary_symmetric_combat(actions_ready and self.bot._stationary_symmetric_combat())
+                if not actions_ready:
+                    self.vision_panel.set_stationary_directional_combat(False)
             if actions_ready:
                 if self.bot._detection_thread is not None and not self.bot._detection_thread.is_alive():
                     self.log("⚠️ 检测线程已死，自动重启")
@@ -19640,6 +19715,8 @@ class App:
                 else:
                     self.bot.set_vision(None)
                 r = self.bot.update()
+                if self.vision_panel is not None:
+                    self.vision_panel.set_stationary_directional_combat(self.bot._stationary_directional_combat())
                 attack = getattr(self.bot, "_monster_attack", None)
                 if self.vision_panel is not None and attack is not None:
                     self.vision_panel.report_monster_attack(attack)
