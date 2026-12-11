@@ -14,6 +14,7 @@ class PatrolCombatPriorityTests(unittest.TestCase):
         self.bot.blind_attack = False
         self.bot.set_attack_pattern("normal", .10, .20)
         self.bot.SMART_ATTACK_TIMES = 1
+        self.bot.SMART_CLEAR_MIN = self.bot.SMART_CLEAR_MAX = .40
         self.bot.SMART_NORMAL_TURN_HOLD_MIN = self.bot.SMART_NORMAL_TURN_HOLD_MAX = .13
         self.keys = self.sim.keys
         self.sequence = 0
@@ -63,13 +64,17 @@ class PatrolCombatPriorityTests(unittest.TestCase):
                 player.patrol_stop_feet = player.predicted_feet if stop_matches else (-12, -12)
         return self.bot._cruise(True, motion_position)["event"]
 
-    def start_return(self):
+    def prime_boundary(self):
         self.tick(status="lost")
+        self.assertIsNone(self.bot._patrol_return_goal)
+
+    def start_return(self):
+        self.prime_boundary()
         self.assertEqual(self.tick(status="lost"), "route_bounds_return")
         self.assertEqual(self.keys.held, {"left"})
 
     def test_live_target_preempts_return_without_selecting_nearer_death_box(self):
-        self.start_return()
+        self.prime_boundary()
         self.assertEqual(self.tick(seen=(-25, 60), dead=-25), "smart_turn")
         self.assertEqual(self.keys.held, {"right"})
         self.assertEqual(self.bot._smart_target_x, self.sim.player_x + 60)
@@ -79,10 +84,11 @@ class PatrolCombatPriorityTests(unittest.TestCase):
         self.assertIs(self.bot._smart_turn_request, turn)
         self.assertEqual(self.keys.held, {"right"})
 
-        self.assertEqual(self.tick(seen=58, dead=58, interval=.05), "route_bounds_return")
-        self.assertIsNone(self.bot._smart_turn_request)
-        self.assertFalse(self.bot._smart_active)
-        self.assertEqual(self.keys.held, {"left"})
+        self.assertEqual(self.tick(seen=58, dead=58, interval=.03), "route_bounds_wait_attack")
+        self.assertIs(self.bot._smart_turn_request, turn)
+        self.assertEqual(self.keys.held, {"right"})
+        self.assertEqual(self.tick(seen=58, interval=.08), "smart_attack")
+        self.assertEqual(len(self.keys.attacks), 1)
 
     def test_fresh_live_target_retains_cooldown_then_return_waits_out_committed_tap(self):
         receipt = self.keys.tap
@@ -92,17 +98,63 @@ class PatrolCombatPriorityTests(unittest.TestCase):
             return self.sim.clock.now + .12
 
         self.keys.tap = accepted_tap
-        self.bot.normal_attack_interval = (.20, .20)
-        self.start_return()
+        self.bot.normal_attack_interval = (.30, .30)
+        self.prime_boundary()
         self.assertEqual(self.tick(seen=55), "smart_turn")
         self.assertEqual(self.tick(seen=55, interval=.16), "smart_attack")
         self.assertEqual(self.tick(seen=55, interval=.03), "smart_burst")
         self.assertEqual(self.tick(seen=55, dead=55, interval=.02), "route_bounds_wait_attack")
-        self.assertEqual(self.tick(seen=55, dead=55, interval=.16), "route_bounds_return")
+        self.assertEqual(self.tick(seen=55, dead=55, interval=.16), "route_bounds_wait_attack")
+        self.assertEqual(self.tick(seen=55, dead=55, interval=.12), "smart_hold")
+        self.assertEqual(self.keys.held, set())
+
+    def test_active_target_in_fifteen_percent_outer_reach_keeps_the_turn(self):
+        self.bot.attack_range_px = 100
+        self.prime_boundary()
+        self.assertEqual(self.tick(seen=90), "smart_turn")
+        turn = self.bot._smart_turn_request
+        self.assertEqual(self.tick(seen=110, interval=.05), "smart_turn")
+        self.assertIs(self.bot._smart_turn_request, turn)
+        self.assertEqual(self.tick(seen=110, interval=.11), "smart_attack")
+        self.assertEqual(len(self.keys.attacks), 1)
+
+    def test_clear_requires_distinct_frames_after_last_seen_grace(self):
+        self.prime_boundary()
+        self.assertEqual(self.tick(seen=55), "smart_turn")
+        self.assertEqual(self.tick(seen=55, dead=55, interval=.18), "smart_hold")
+        self.assertEqual(self.tick(seen=55, dead=55, interval=.19), "smart_hold")
+        self.assertEqual(self.bot._smart_missed, 0)
+        self.assertEqual(self.tick(seen=55, dead=55, interval=.05), "smart_hold")
+        self.assertEqual(self.bot._smart_missed, 1)
+        self.assertEqual(self.tick(seen=55, dead=55, interval=.05, offset=.05), "smart_hold")
+        self.assertEqual(self.bot._smart_missed, 1)
+        self.assertEqual(self.tick(seen=55, dead=55, interval=.05), "smart_hold")
+        self.assertEqual(self.bot._smart_missed, 2)
+        self.assertEqual(self.tick(seen=55, dead=55, interval=.05), "route_bounds_return")
+        self.assertFalse(self.bot._smart_active)
         self.assertEqual(self.keys.held, {"left"})
+        self.assertEqual(self.keys.attacks, [])
+
+    def test_missing_evidence_preserves_real_turn_hold_and_has_absolute_clear_deadline(self):
+        self.prime_boundary()
+        self.assertEqual(self.tick(seen=55), "smart_turn")
+        original_turn = self.bot._smart_turn_request
+        self.assertEqual(self.tick(seen=55, interval=.05, packet_available=False), "route_bounds_wait_attack")
+        self.assertIs(self.bot._smart_turn_request, original_turn)
+        self.assertEqual(self.keys.held, {"right"})
+        self.assertEqual(self.tick(seen=55, interval=.10, packet_available=False), "route_bounds_wait_clear")
+        self.assertIsNotNone(self.bot._smart_released_turn)
+        self.assertTrue(self.bot._smart_released_turn[2])
+        self.assertEqual(self.keys.held, set())
+        for _ in range(4):
+            self.assertEqual(self.tick(seen=55, packet_available=False), "route_bounds_wait_clear")
+        self.assertEqual(self.tick(seen=55, interval=.12, packet_available=False), "route_bounds_return")
+        self.assertFalse(self.bot._smart_active)
+        self.assertEqual(self.keys.held, {"left"})
+        self.assertEqual(self.keys.attacks, [])
 
     def test_estimate_can_stop_once_briefly_without_starting_attack_or_turn(self):
-        self.start_return()
+        self.prime_boundary()
         real_tick = self.bot._smart_attack_tick
         self.bot._smart_attack_tick = Mock(wraps=real_tick)
         self.assertEqual(self.tick(seen=45, status="estimated"), "route_bounds_wait_combat")
@@ -119,12 +171,12 @@ class PatrolCombatPriorityTests(unittest.TestCase):
                         {"death_supported": False}, {"in_packet": ()}, {"dead": 45}):
             with self.subTest(options=options):
                 self.setUp()
-                self.start_return()
+                self.prime_boundary()
                 self.assertEqual(self.tick(seen=45, status="estimated", **options), "route_bounds_return")
                 self.assertEqual(self.keys.held, {"left"})
 
     def test_estimated_pause_hands_over_only_when_confirmed(self):
-        self.start_return()
+        self.prime_boundary()
         self.assertEqual(self.tick(seen=45, status="estimated"), "route_bounds_wait_combat")
         self.assertFalse(self.bot._smart_active)
         self.assertEqual(self.tick(seen=45, status="confirmed", interval=.05), "smart_turn")
@@ -136,12 +188,12 @@ class PatrolCombatPriorityTests(unittest.TestCase):
                                                ("estimated", True, 0., False), ("confirmed", True, .26, False)):
             with self.subTest(status=status, fresh=fresh, offset=offset):
                 self.setUp()
-                self.start_return()
+                self.prime_boundary()
                 event = self.tick(seen=50, status=status, offset=offset, packet_available=False, regular_current=fresh)
                 self.assertEqual(event, "smart_turn" if eligible else "route_bounds_return")
 
     def test_authoritative_empty_packet_prevents_generic_fallback(self):
-        self.start_return()
+        self.prime_boundary()
         self.assertEqual(self.tick(seen=50, in_packet=(), regular_current=True), "route_bounds_return")
         self.assertEqual(self.keys.held, {"left"})
 
@@ -171,7 +223,7 @@ class PatrolCombatPriorityTests(unittest.TestCase):
                                                ("flow", "optical_flow", False)):
             with self.subTest(source=source):
                 self.setUp()
-                self.start_return()
+                self.prime_boundary()
                 real_tick = self.bot._smart_attack_tick
                 self.bot._smart_attack_tick = Mock(wraps=real_tick)
                 settings = {"stop_source": source, "stop_reason": reason, "provisional": is_provisional,
@@ -184,36 +236,105 @@ class PatrolCombatPriorityTests(unittest.TestCase):
     def test_estimated_group_stop_uses_current_foot_proof_not_previous_box_range(self):
         self.bot.set_attack_pattern("group", .10, .20)
         self.bot.set_group_attack_key("s", symmetric_key="s")
-        self.start_return()
+        self.prime_boundary()
         self.assertEqual(self.tick(seen=45, status="estimated", in_packet=(),
                                    stop_source="flow", stop_reason="optical_flow"), "route_bounds_wait_combat")
         self.assertEqual(self.keys.attacks, [])
         self.assertFalse(self.bot._smart_active)
 
     def test_long_stop_only_world_needs_current_projection_and_validated_age(self):
-        self.start_return()
         options = {"stop_source": "world", "stop_reason": "moving_world_observation",
                    "provisional": True, "packet_available": False}
-        self.assertEqual(self.tick(seen=45, status="estimated", stop_visual_age=2.5,
-                                   offset=.05, **options), "route_bounds_return")
-        self.assertEqual(self.tick(seen=45, status="estimated", stop_visual_age=2.4,
-                                   stop_matches=False, **options), "route_bounds_return")
-        self.assertEqual(self.tick(seen=45, status="estimated", stop_visual_age=2.4, **options),
-                         "route_bounds_wait_combat")
+        for age, offset, match, expected in ((2.5, .05, True, "route_bounds_return"),
+                                             (2.4, 0., False, "route_bounds_return"),
+                                             (2.4, 0., True, "route_bounds_wait_combat")):
+            with self.subTest(age=age, offset=offset, match=match):
+                self.setUp()
+                self.prime_boundary()
+                self.assertEqual(self.tick(seen=45, status="estimated", stop_visual_age=age, offset=offset,
+                                           stop_matches=match, **options), expected)
 
     def test_stop_only_packet_cannot_override_untrusted_provisional_reason(self):
         for reason in ("capture_not_new", "minimap_excursion_pending", "world_projection_drift"):
             with self.subTest(reason=reason):
                 self.setUp()
-                self.start_return()
+                self.prime_boundary()
                 self.assertEqual(self.tick(seen=45, status="estimated", packet_available=False,
                                            provisional=True, stop_source="world", stop_reason=reason),
                                  "route_bounds_return")
 
-    def test_symmetric_skill_uses_fresh_group_packet_while_outside(self):
+    def test_owned_return_ignores_far_and_unconfirmed_close_boxes(self):
+        self.start_return()
+        goal = self.bot._patrol_return_goal
+        for options in ({"seen": 80}, {"seen": 30, "status": "estimated"}, {"seen": 30, "offset": .26},
+                        {"seen": 30, "in_packet": ()}, {"seen": 30, "dead": 30},
+                        {"seen": 30, "packet_available": False, "regular_current": True}):
+            with self.subTest(options=options):
+                self.assertEqual(self.tick(**options), "route_bounds_return")
+                self.assertEqual(self.bot._patrol_return_goal, goal)
+                self.assertEqual(self.keys.held, {"left"})
+                self.assertEqual(self.keys.attacks, [])
+        self.assertFalse(self.bot._smart_active)
+
+    def test_adjacent_combat_preserves_inner_destination_and_far_targets_do_not_extend_it(self):
+        self.start_return()
+        goal = self.bot._patrol_return_goal
+        self.assertEqual(self.tick(seen=(-62, 30)), "smart_turn")
+        self.assertEqual(self.bot._smart_target_x, self.sim.player_x + 30)
+        self.assertEqual(self.bot._patrol_return_goal, goal)
+        self.assertEqual(self.tick(seen=(-62, 30), interval=.16), "smart_attack")
+        self.assertEqual(len(self.keys.attacks), 1)
+        for _ in range(11):
+            event = self.tick(seen=-62, motion_position=(126, 116))
+            self.assertEqual(self.bot._patrol_return_goal, goal)
+            self.assertNotEqual(event, "smart_attack")
+            if event == "route_bounds_return":
+                break
+        else:
+            self.fail("An in-range but non-adjacent monster prevented resuming the return")
+        self.assertEqual(len(self.keys.attacks), 1)
+        self.assertEqual(self.keys.held, {"left"})
+        self.assertEqual(self.tick(seen=-62, motion_position=(125, 116)), "route_bounds_wait_position")
+        self.assertEqual(self.keys.held, set())
+        self.assertNotEqual(self.tick(seen=-62, motion_position=(125, 116)), "route_bounds_wait_position")
+        self.assertIsNone(self.bot._patrol_return_goal)
+
+    def test_estimated_fallback_cannot_use_an_unfiltered_previous_target_during_return(self):
+        self.start_return()
+        self.assertEqual(self.tick(seen=30), "smart_turn")
+        self.assertEqual(self.tick(seen=30, interval=.16), "smart_attack")
+        self.assertIsNotNone(self.bot._patrol_return_goal)
+        self.tick(seen=(30, 72), status="estimated", interval=.12)
+        self.bot._smart_burst_until = 0.
+        unfiltered_repeat = Mock(return_value=True)
+        self.bot._try_directional_world_repeat = unfiltered_repeat
+        close_only = tuple(self.sim.mob_boxes(30))
+        self.assertEqual(self.bot._smart_attack_tick(patrol_observation=(None, close_only))["event"], "smart_hold")
+        unfiltered_repeat.assert_not_called()
+
+    def test_latched_return_does_not_start_a_generic_fight_during_route_recovery(self):
+        self.start_return()
+        self.assertEqual(self.tick(seen=72), "route_bounds_return")
+        self.bot.sub_st = self.bot.NAV_STUCK
+        self.keys.release("left")
+        self.assertIsNone(self.bot._smart_attack_tick())
+        self.assertEqual(self.bot.sub_st, self.bot.NAV_STUCK)
+        self.assertEqual(self.keys.attacks, [])
+        self.assertEqual(self.keys.held, set())
+
+    def test_symmetric_combat_during_return_counts_only_adjacent_boxes(self):
         self.bot.set_attack_pattern("group", .10, .20)
         self.bot.set_group_attack_key("s", symmetric_key="s")
         self.start_return()
+        self.assertEqual(self.tick(seen=(-28, 29, 82)), "smart_attack")
+        self.assertEqual(self.bot._symmetric_evidence.live, tuple(self.sim.mob_boxes((-28, 29))))
+        self.assertEqual(len(self.keys.attacks), 1)
+        self.assertIsNotNone(self.bot._patrol_return_goal)
+
+    def test_symmetric_skill_uses_fresh_group_packet_while_outside(self):
+        self.bot.set_attack_pattern("group", .10, .20)
+        self.bot.set_group_attack_key("s", symmetric_key="s")
+        self.prime_boundary()
         self.assertEqual(self.tick(seen=(-55, 60)), "smart_attack")
         self.assertEqual(len(self.keys.attacks), 1)
         self.assertEqual(self.keys.held, set())
