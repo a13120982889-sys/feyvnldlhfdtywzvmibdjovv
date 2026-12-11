@@ -6523,6 +6523,17 @@ class AutoBot:
             return player.face
         return None
 
+    @staticmethod
+    def _strong_turn_pose(player):
+        if (player.face in ("left", "right") and player.face_score >= .45 and player.face_margin >= .12):
+            return player.face
+        return None
+
+    def _turn_pose_detail(self, player):
+        return (f" pose={player.face or '-'} strong_pose={int(self._strong_turn_pose(player) is not None)}"
+                f" face_score={player.face_score:.3f} face_margin={player.face_margin:.3f}"
+                f" pose_status={getattr(player, 'pose_status', '') or '-'}")
+
     @dataclass
     class _TurnTrace:
         request_id: int
@@ -6562,7 +6573,7 @@ class AutoBot:
             trace, "first_post_ack_frame", now,
             f" capture_ts={frame_ts:.6f} frame={timing.get('capture_sequence', '-')}"
             f" age_ms={round(frame_age * 1000)} capture_after_ack_ms={round((now - sent_at - frame_age) * 1000)}"
-            f" pose={player.face or '-'} rejection={rejection or '-'}",
+            f"{self._turn_pose_detail(player)} rejection={rejection or '-'}",
         )
 
     def _trace_turn_release(self, now, reason, completed=None):
@@ -6595,8 +6606,14 @@ class AutoBot:
             self.kc.release(self._smart_turn_side)
             if self._smart_turn_trace is not None:
                 self._trace_turn_release(time.monotonic(), reason)
-        if self._smart_turn_trace is not None:
-            self._finish_turn_trace(reason)
+        trace = self._smart_turn_trace
+        if trace is not None:
+            detail = ""
+            # release() invalidates queued presses before checking their dispatch acknowledgment.
+            if reason == "target_direction_changed" and trace.pattern == "normal" and trace.ack_at is None:
+                self._smart_turn_next_press_at.pop(trace.side, None)
+                detail = " retry_guard_cleared=1"
+            self._finish_turn_trace(reason, detail=detail)
         self._smart_turn_request = None
         self._smart_turn_origin = None
         self._smart_released_turn = None
@@ -6699,9 +6716,11 @@ class AutoBot:
                 self._turn_screen_feet(player), self._turn_world_position(vision, now))
         trace = self._smart_turn_trace
         if trace is not None:
+            proof = "pose" if self._strong_turn_pose(player) == side else "ack_hold"
             self._finish_turn_trace(
                 "facing_confirmed", verified=True,
-                detail=f" capture_ts={frame_ts:.6f} matched_ack={int(trace.ack_at == sent_at)}",
+                detail=(f" capture_ts={frame_ts:.6f} matched_ack={int(trace.ack_at == sent_at)}"
+                        f" turn_proof={proof}{self._turn_pose_detail(player)}"),
             )
         return True
 
@@ -6734,12 +6753,13 @@ class AutoBot:
         self._trace_turn_ack(now)
         opposite = "left" if side == "right" else "right"
         held = self.kc.get_pressed()
-        strong_pose = player.face_score >= 0.45 and player.face_margin >= 0.12
-        pose_disagrees = player.face == opposite and strong_pose
-        pose_confirms = player.face == side and strong_pose
-        turn_elapsed = now - sent_at
-        fresh_after_press = 0 <= frame_age <= min(0.6, turn_elapsed - 0.04)
         normal = self.attack_pattern == "normal"
+        max_frame_age = .25 if normal else .60
+        pose = self._strong_turn_pose(player) if 0 <= frame_age <= max_frame_age else None
+        pose_disagrees = pose == opposite
+        pose_confirms = pose == side
+        turn_elapsed = now - sent_at
+        fresh_after_press = 0 <= frame_age <= min(max_frame_age, turn_elapsed - .04)
         hold_min, hold_max = (
             (self.SMART_NORMAL_TURN_HOLD_MIN, self.SMART_NORMAL_TURN_HOLD_MAX) if normal
             else (self.SMART_TURN_HOLD_MIN, self.SMART_TURN_HOLD_MAX)
@@ -6747,17 +6767,19 @@ class AutoBot:
         if normal and (self._combat_player_status(player) != "confirmed" or {"up", "down"}.intersection(held)):
             return False
         verified_turn = self._smart_verified_turn if normal else None
+        if normal and pose_disagrees and fresh_after_press and self._smart_attack_face == side:
+            self._smart_attack_face = None
         if verified_turn is not None and (
                 (sent_side, sent_at) != (verified_turn.side, verified_turn.ack_at)
                 or vision.get("map_id") != verified_turn.map_id
                 or (pose_disagrees and verified_turn.side == side)):
             verified_turn = self._smart_verified_turn = None
-        detail = (f" side={side} ack_side={sent_side or '-'} pose={player.face or '-'}"
-                  f" strong_pose={int(strong_pose)} tries={self._smart_turn_tries}")
+        detail = (f" side={side} ack_side={sent_side or '-'}{self._turn_pose_detail(player)}"
+                  f" tries={self._smart_turn_tries}")
         if self._smart_released_turn is not None:
             released = self._smart_released_turn
             _, released_at, completed = released
-            ready_frame = fresh_after_press and (not normal or frame_age <= .25)
+            ready_frame = fresh_after_press
             if pose_disagrees and (not normal or ready_frame):
                 rejection = "pose_opposite"
             elif normal and ready_frame and not self._same_released_turn_position(player, now):
@@ -6767,6 +6789,8 @@ class AutoBot:
             self._trace_turn_frame(sent_at, now, frame_ts, frame_age, player, ready_frame, rejection)
             if rejection is not None:
                 self._discard_smart_released_turn(rejection)
+                if rejection == "pose_opposite":
+                    self._smart_attack_face = None
             elif ((completed or pose_confirms) and {"left", "right"}.isdisjoint(held)
                   and ready_frame):
                 self._smart_released_turn = None
@@ -6791,7 +6815,7 @@ class AutoBot:
                 self._smart_turn_request = None
                 self._trace_turn_release(time.monotonic(), "hold_complete", True)
                 if pose_disagrees:
-                    self._finish_turn_trace("pose_opposite")
+                    self._finish_turn_trace("pose_opposite", detail=self._turn_pose_detail(player))
                     self._smart_attack_face = None
                     self._log_directional_wait("turn_pose_opposite", now, player, live_count, detail=detail)
                     return False
@@ -6811,7 +6835,7 @@ class AutoBot:
             self._trace_turn_release(time.monotonic(), "turn_timeout")
             self._finish_turn_trace("turn_timeout")
         if self._smart_attack_face == side and sent_side == side and opposite not in held and not pose_disagrees:
-            if not 0 <= frame_age <= 0.6 or (normal and verified_turn is not None and not fresh_after_press):
+            if not 0 <= frame_age <= max_frame_age or (normal and verified_turn is not None and not fresh_after_press):
                 self._log_directional_wait("turn_stale_frame", now, player, live_count, detail=detail)
                 return False
             if not normal or verified_turn is not None:
@@ -6832,13 +6856,15 @@ class AutoBot:
             self.log("转身未确认，暂缓出手")
             self._log_directional_wait("turn_retry_exhausted", now, player, live_count, detail=detail)
             return None
-        if not 0 <= frame_age <= 0.6:
+        if not 0 <= frame_age <= .60:
             self._log_directional_wait("turn_stale_frame", now, player, live_count, detail=detail)
             return False
         self.kc.release(opposite)
         self.kc.release(side)
-        if time.monotonic() < self._smart_turn_next_press_at.get(side, 0.0):
-            self._log_directional_wait("turn_repeat_guard", now, player, live_count, detail=detail)
+        retry_in = self._smart_turn_next_press_at.get(side, 0.0) - time.monotonic()
+        if retry_in > 0:
+            self._log_directional_wait("turn_repeat_guard", now, player, live_count,
+                                       detail=f"{detail} remaining_ms={round(retry_in * 1000)}")
             return False
         self._discard_smart_released_turn("replaced_by_new_request")
         self._smart_verified_turn = None
@@ -7934,7 +7960,22 @@ class AutoBot:
             same_side = [mob for mob in eligible if (_cx(mob) - direction_center) * sign >= 0]
             if same_side:
                 target_pool = same_side
-        target = min(target_pool, key=lambda m: (_edge_dist(m), abs(_cx(m) - pcx)))
+        def _target_rank(mob):
+            return _edge_dist(mob), abs(_cx(mob) - pcx)
+
+        target = min(target_pool, key=_target_rank)
+        pending_normal_turn = (self.attack_pattern == "normal"
+                               and (self._smart_turn_request is not None or self._smart_released_turn is not None))
+        turn_side = self._smart_turn_side
+        if pending_normal_turn and turn_side in ("left", "right") and 0 <= age <= .25:
+            sign = 1 if turn_side == "right" else -1
+            if (_cx(target) - direction_center) * sign < 0:
+                retained = min((mob for mob in eligible if (_cx(mob) - direction_center) * sign >= 0),
+                               key=_target_rank, default=None)
+                if retained is not None:
+                    target = retained
+                    self._log_directional_wait("turn_target_retained", now, player, len(eligible),
+                                               detail=f" side={turn_side}{self._turn_pose_detail(player)}")
 
         # 怪物元组兼容：图色模板后端会给 (score,x,y,w,h,name) 六元组，v11/YOLO 给五元组
         x = int(target[1]); w = int(target[3])
@@ -7944,7 +7985,15 @@ class AutoBot:
         direction_dx = mcx - direction_center
         want = "right" if direction_dx >= 0 else "left"
         if abs(direction_dx) < 8.0:
-            want = self._smart_turn_side or self._smart_attack_face or facing or want
+            if self.attack_pattern == "normal":
+                pose = self._strong_turn_pose(player) if 0 <= age <= .25 else None
+                sticky_side = (turn_side if pending_normal_turn else pose or self._smart_attack_face or facing)
+                # A near-center target may span either side; a narrow target entirely behind does not.
+                if ((sticky_side == "left" and x <= direction_center)
+                        or (sticky_side == "right" and x + w >= direction_center)):
+                    want = sticky_side
+            else:
+                want = self._smart_turn_side or self._smart_attack_face or facing or want
 
         group_evidence = self._symmetric_evidence
         single_fallback = (symmetric_enabled and len(eligible) == 1 and not group_key

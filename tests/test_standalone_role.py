@@ -11,6 +11,7 @@ import numpy as np
 
 from vision_module.standalone_role import StandaloneRoleTracker
 from vision_module.vision_panel import VisionPanel
+from vision_module.player_localization_standalone.src.vision.player_localizer import PlayerLocalizer
 from vision_module.player_localization_standalone.src.vision.template_resolution import TemplateSources
 from vision_module.player_localization_standalone.src.vision.tracker import MinimapTracker
 
@@ -86,6 +87,116 @@ class StandaloneRoleIntegrationTests(TestCase):
             self.assertFalse(tracker.refresh_appearance)
             self.assertFalse(scan.call_args.kwargs["same_owner"])
         self.assertEqual(assets.active()[0], profile)
+
+    def test_auto_facing_labels_need_both_visual_walks_and_are_reset_on_scope_change(self):
+        profile = Path("auto")
+        assets = SimpleNamespace(active=lambda: (profile, "owner", False))
+        geometry = SimpleNamespace(get=lambda _: {"map_id": 1}, close=Mock())
+        logs = []
+        tracker = StandaloneRoleTracker(assets, geometry, logger=logs.append)
+        self.addCleanup(tracker.close)
+        sprite = np.random.default_rng(20).integers(30, 230, (18, 16), dtype=np.uint8)
+        mirrored = cv2.flip(sprite, 1)
+
+        with TemporaryDirectory() as directory:
+            detector = PlayerLocalizer(directory)
+            detector.facing_templates_gray = {"right": sprite, "left": mirrored}
+            detector.two_stage_profile = {"offset_from_feet_y": 33}
+            detector.player_localization_is_fresh = lambda: True
+            locator = SimpleNamespace(settings={}, detector=detector, process=Mock())
+
+            def sample(at, direction, x, template, *, epoch=1, y=100, fresh=True, moving=True,
+                       observed=True, screen_x=None):
+                frame = np.zeros((240, 360, 3), dtype=np.uint8)
+                screen_x = x if screen_x is None else screen_x
+                feet = screen_x, 142
+                frame[88:106, screen_x - 8:screen_x + 8] = cv2.cvtColor(template, cv2.COLOR_GRAY2BGR)
+                stamp = at + tracker.clock_offset
+                locator.process.return_value = None, {
+                    "observed": observed, "name_loaded": True, "yellow": True,
+                    "feet": feet, "player_bbox": (screen_x - 20, 84, 40, 58),
+                    "world_context": {
+                        "fresh": fresh, "map_id": 1, "world_basis": ("test",), "world": (x, y),
+                        "observed_at": stamp if fresh else stamp - .15, "frame_at": stamp,
+                        "steps": (8., 8.), "horizontal_moving": bool(direction),
+                    },
+                }
+                return tracker.update(frame, at, map_id="1", confirmed_map_id="1", stream_epoch=epoch,
+                                      direction=direction, movement_active=moving)
+
+            with (patch.object(tracker, "_auto_calibrate", return_value=False),
+                  patch.object(tracker, "_locator", return_value=locator)):
+                sample(9.3, -1, 140, sprite, observed=False)
+                # A centered camera keeps the measured feet still despite real yellow-dot movement.
+                for at, x in ((9.4, 140), (9.47, 150), (9.54, 162)):
+                    self.assertEqual(sample(at, 1, x, mirrored, screen_x=140).pose_status,
+                                     "auto_facing_unverified")
+                # Auto calibration used a mirrored left-facing capture under the "right" label.
+                for at, x in ((10., 140), (10.07, 150), (10.14, 162)):
+                    result = sample(at, 1, x, mirrored)
+                    self.assertEqual((result.facing, result.face_score, result.face_margin), ("", 0., 0.))
+                    self.assertEqual(result.pose_status, "auto_facing_unverified")
+                sample(10.18, 1, 164, mirrored, observed=False)
+                # A held direction and vertical falling motion cannot label the sprite.
+                for at, x, y in ((10.25, 162, 100), (10.32, 150, 108), (10.39, 140, 116)):
+                    self.assertEqual(sample(at, -1, x, sprite, y=y).pose_status, "auto_facing_unverified")
+                sample(10.42, 0, 140, sprite, moving=False)
+                # Movement from a stale minimap observation cannot label the sprite either.
+                for at, x in ((10.46, 162), (10.53, 150), (10.60, 140)):
+                    self.assertEqual(sample(at, -1, x, sprite, fresh=False).pose_status, "auto_facing_unverified")
+                # Once both directions have fresh measured walks, future still frames use visual evidence.
+                for at, x in ((10.67, 162), (10.74, 150), (10.81, 140)):
+                    learned = sample(at, -1, x, sprite)
+                self.assertEqual((learned.facing, learned.pose_status), ("left", "movement_calibrated_template"))
+                standing = sample(10.88, 0, 140, mirrored, moving=False)
+                self.assertEqual((standing.facing, standing.pose_status), ("right", "movement_calibrated_template"))
+                self.assertGreater(standing.face_score, .95)
+                self.assertGreater(standing.face_margin, .12)
+                restarted = sample(11., 0, 140, mirrored, epoch=2, moving=False)
+                self.assertEqual((restarted.facing, restarted.face_score, restarted.face_margin), ("", 0., 0.))
+                self.assertEqual(restarted.pose_status, "auto_facing_unverified")
+
+        self.assertTrue(any("reason=screen_x_insufficient direction=right" in line
+                            and "raw_left=1.000" in line and "world_dx=22.00" in line
+                            and "screen_dx=0.00" in line for line in logs))
+        self.assertTrue(any("event=sample reason=role_unconfirmed direction=left" in line
+                            and "raw_left=-" in line for line in logs))
+        self.assertTrue(any("event=walk_reset reason=role_unconfirmed direction=right" in line
+                            and "samples=3" in line and "estimate_reason=" in line for line in logs))
+        self.assertTrue(any("event=walk_reset reason=horizontal_input_released direction=left" in line
+                            and "samples=1" in line for line in logs))
+        self.assertTrue(any("reason=world_y_shift direction=left" in line and "world_dy=8.00" in line
+                            for line in logs))
+        no_world = [line for line in logs if "reason=no_fresh_world direction=left" in line]
+        self.assertEqual(len(no_world), 1)
+        self.assertIn("raw_left=- raw_right=- margin=-", no_world[0])
+        self.assertEqual(sum("event=label_learned" in line for line in logs), 2)
+        self.assertTrue(any("reason=calibration_complete" in line
+                            and "learned_left=right learned_right=left" in line for line in logs))
+        self.assertTrue(any("event=labels_reset reason=scope_changed" in line
+                            and "previous_left=right previous_right=left" in line for line in logs))
+
+    def test_auto_facing_weak_scores_are_diagnostic_only_and_limit_repeated_logs(self):
+        logs = []
+        tracker = StandaloneRoleTracker(None, logger=logs.append)
+        frame = np.zeros((160, 200, 3), dtype=np.uint8)
+        detector = SimpleNamespace(last_feature_bbox=None)
+
+        def weak_match(_gray, _feet):
+            detector.last_facing_scores = .65, .21
+            return "right", .65, False
+
+        detector._detect_facing_direction = weak_match
+        sample = ("test", (0., 0.), 8.)
+        for at, side in ((10., 1), (10.02, 1), (10.04, 1), (10.06, -1), (11.05, 1)):
+            self.assertEqual(tracker._facing(detector, frame, (90., 120.), at, False, side, sample),
+                             ("", 0., 0., "auto_facing_unverified"))
+
+        self.assertEqual(len(logs), 3)
+        self.assertTrue(all("reason=weak_template_score" in line and "raw_left=0.210 raw_right=0.650 margin=0.440"
+                            in line for line in logs))
+        self.assertIn("direction=left", logs[1])
+        self.assertIn("suppressed=2", logs[2])
 
     def test_map_geometry_load_preserves_the_current_visual_locator(self):
         tracker = StandaloneRoleTracker(None)

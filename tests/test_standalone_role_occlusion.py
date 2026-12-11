@@ -479,6 +479,48 @@ class StandaloneRoleOcclusionTests(TestCase):
                 self.assertEqual((confirmed.bbox, confirmed.feet), (BODY, FEET))
                 self.assertEqual(confirmed.minimap_world_sample, (now + .03, 200., 300.))
 
+    def test_short_minimap_excursion_tolerates_logged_dot_jumps_without_world_proof(self):
+        self.tracker.geometry = SimpleNamespace(get=lambda _, data={"map_id": 1}: data, close=Mock())
+        self.packet["yellow"] = True
+        cases = (
+            (.187, (-2., 1.), 7.5, True),
+            (.125, (2., -1.), 23.4, True),
+            (.031, (-2., 1.), 19., True),
+            (.125, (2., 2.), 23.4, False),
+            (.125, (3., 1.), 23.4, False),
+            (.156, (-2., 0.), 33., True),
+            (.156, (-2., 0.), 34.1, False),
+        )
+        for age, dot, shift, accepted in cases:
+            with self.subTest(age=age, dot=dot, shift=shift):
+                self._configure_combat_jitter()
+                now = 10. + age
+                self.world_prior["anchor_age"] = age
+                offsets = [(now - .18, 0., 0.), (now - .12, 2., 0.),
+                           (now - .06, 2., 0.), (now, *dot)]
+                with patch.object(self.tracker, "_white_flash", return_value=True):
+                    observation = self._jitter_observation(
+                        now, offsets, screen=(FEET[0] + shift, FEET[1]), confirmed_map_id="1")
+
+                diagnostic = observation.estimate_diagnostic
+                self.assertEqual(diagnostic.reason, "minimap_excursion_pending")
+                self.assertEqual(diagnostic.stationarity_trace["jitter_reject_reason"], "minimap_excursion")
+                self.assertAlmostEqual(diagnostic.projection_delta_px, shift)
+                if accepted:
+                    self.assertEqual(diagnostic.limit_s, .20)
+                    self.assertEqual((observation.prediction_source, observation.last_bbox, observation.predicted_feet),
+                                     ("held", BODY, FEET))
+                else:
+                    self.assertIsNone(observation.last_bbox)
+                    self.assertIsNone(observation.predicted_feet)
+                self.assertIsNone(observation.bbox)
+                self.assertIsNone(observation.minimap_world_sample)
+                self.assertIsNone(observation.world_prediction_age_s)
+                self.assertIsNone(observation.lost_stationary_owner)
+                self.assertIsNone(self.tracker._stationary_world_anchor)
+                self.assertIsNone(self.tracker._settling_world_anchor)
+                self.assertEqual(self.tracker.last_lock, 10.)
+
     def test_minimap_excursion_cannot_restore_the_short_fallback_at_516_ms(self):
         self._configure_combat_jitter()
         earlier = self._jitter_observation(

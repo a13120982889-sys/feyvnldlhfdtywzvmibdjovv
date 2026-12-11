@@ -626,6 +626,7 @@ class PlayerState:
     estimate_diagnostic: RoleEstimateDiagnostic | None = None
     lost_stationary_owner: tuple[tuple, float] | None = None
     world_prediction_limit_s: float = STATIONARY_WORLD_ESTIMATE_MAX_AGE
+    pose_status: str = ""
 
     def foot(self):
         if self.feet_point is not None:
@@ -1700,6 +1701,7 @@ class VisionPanel:
             bbox=tracked.bbox, feet_point=tracked.feet, score=tracked.score, locked=True,
             face=tracked.facing, role_identity=tracked.identity,
             face_score=getattr(tracked, "face_score", 0.), face_margin=getattr(tracked, "face_margin", 0.),
+            pose_status=getattr(tracked, "pose_status", ""),
             search_mode="名牌跟踪" if tracked.nameplate_box else "人物框续接",
             nameplate_status=tracked.calibration_message or "人物已锁定", nameplate_tag_box=tracked.nameplate_box,
             nameplate_template=tracked.nameplate_template,

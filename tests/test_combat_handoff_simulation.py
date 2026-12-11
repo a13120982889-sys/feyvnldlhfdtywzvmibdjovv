@@ -997,6 +997,54 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         sim.observe("left", 46, span=.066)
         self.assertEqual(sim.keys.direction_presses, ["right", "left", "right"])
 
+    def test_normal_turn_keeps_eligible_target_on_requested_side(self):
+        sim = Simulation(9346)
+        bot = sim.bot
+        bot.set_attack_pattern("normal", .1, .2)
+        bot.SMART_ATTACK_TIMES = 1
+        bot.SMART_NORMAL_TURN_HOLD_MIN = bot.SMART_NORMAL_TURN_HOLD_MAX = .12
+        messages = []
+        bot.log = messages.append
+
+        sim.observe("left", 46)
+        sim.observe(None, [-24, 47], span=.08)
+        self.assertEqual(sim.keys.direction_presses, ["right"])
+        self.assertEqual(sim.keys.attacks, [])
+
+        sim.observe("right", [-22, 51], span=.08)
+        self.assertEqual(sim.keys.attacks, ["right"])
+        self.assertTrue(any("blocker=turn_target_retained side=right" in line for line in messages))
+        self.assertFalse(any("reason=target_direction_changed" in line for line in messages))
+
+    def test_undispatched_normal_turn_does_not_block_return_to_same_side(self):
+        sim = Simulation(9346)
+        sim.bot.set_attack_pattern("normal", .1, .2)
+        sim.keys.auto_ack = False
+        messages = []
+        sim.bot.log = messages.append
+
+        sim.observe(None, 46)
+        sim.observe(None, -46, span=.075)
+        sim.observe(None, 46, span=.075)
+
+        self.assertEqual(sim.keys.direction_presses, ["right", "left", "right"])
+        self.assertEqual(sim.keys.attacks, [])
+        rows = self._turn_lifecycle_records(messages)
+        cancelled = [row for row in rows if row["event"] == "cancelled"]
+        self.assertEqual([row["retry_guard_cleared"] for row in cancelled], ["1", "1"])
+
+    def test_normal_near_center_target_wholly_to_one_side_does_not_use_old_direction(self):
+        sim = Simulation(9346)
+        bot = sim.bot
+        bot.set_attack_pattern("normal", .1, .2)
+        sim.mob_width = 4
+        bot._smart_attack_face = bot._smart_turn_side = "left"
+        sim.keys.ack = ("left", sim.clock.now - .15)
+
+        sim.observe("left", 6)
+        self.assertEqual(sim.keys.direction_presses, ["right"])
+        self.assertEqual(sim.keys.attacks, [])
+
     def test_turn_followed_by_group_s_blocks_new_turns_for_900_ms(self):
         for side, target, opposite in (("right", 46, "left"), ("left", -46, "right")):
             with self.subTest(side=side):
@@ -2022,6 +2070,11 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         self.assertAlmostEqual(float(rows[1]["monotonic_s"]), actual_ack_at, places=5)
         self.assertEqual(rows[2]["frame"], "3")
         self.assertEqual(rows[4]["matched_ack"], "1")
+        self.assertEqual(rows[3]["event"], "release_requested")
+        self.assertEqual(rows[2]["strong_pose"], "1")
+        self.assertEqual(rows[2]["face_score"], "0.940")
+        self.assertEqual(rows[2]["face_margin"], "0.220")
+        self.assertEqual(rows[4]["turn_proof"], "pose")
         self.assertEqual(sim.keys.attacks, [sim.side])
 
     def test_turn_trace_survives_role_pause_and_does_not_log_release_twice(self):

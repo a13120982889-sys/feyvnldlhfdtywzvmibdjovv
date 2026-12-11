@@ -69,6 +69,7 @@ class RoleObservation:
     directional_stationary_estimate: bool = False
     estimate_diagnostic: RoleEstimateDiagnostic | None = None
     lost_stationary_owner: tuple[tuple, float] | None = None
+    pose_status: str = ""
 
 
 def locator_settings(map_id):
@@ -94,6 +95,8 @@ _COMBAT_HISTORY_MIN_SPAN = .12
 _COMBAT_HISTORY_MAX_GAP = .16
 _CONFIRMED_WORLD_ANCHOR_GRACE = .25
 _COMBAT_OUTLIER_PX = 2.
+_SHORT_EXCURSION_MAX_VERTICAL_PX = 1.
+_SHORT_EXCURSION_MAX_SCREEN_SHIFT = 34.
 _LOST_STATIONARY_MAX_SCREEN_SHIFT = 16.
 _SUBWAY_WRAITH_MAP = "010003068"
 
@@ -134,6 +137,18 @@ def calibration_image(frame, nameplate):
     return None
 
 
+@dataclass
+class _FacingWalk:
+    direction: int
+    winner: str
+    basis: object
+    start_at: float
+    last_at: float
+    world: tuple
+    feet: tuple
+    samples: int = 1
+
+
 class StandaloneRoleTracker:
     def __init__(self, assets, geometry=None, *, logger=None, refresh_appearance=False):
         self.assets = assets
@@ -154,10 +169,21 @@ class StandaloneRoleTracker:
         self.clock_offset = time.perf_counter() - time.monotonic()
         self.locator = None
         self.key = None
+        self._facing_walk = None
+        self._walking_template_labels = {}
+        self._facing_log_at = {}
+        self._facing_log_suppressed = {}
         self._clear_position()
 
-    def _clear_position(self):
+    def _clear_position(self, *, now=None, reason="scope_changed"):
         self.last_box = self.motion_reference = None
+        walk, old_labels = self._facing_walk, self._walking_template_labels
+        self._facing_walk = None
+        self._walking_template_labels = {}
+        if now is not None and (walk or old_labels):
+            self._log_facing_calibration(now, "labels_reset" if old_labels else "walk_reset", reason,
+                                         walk.direction if walk else 0, walk=walk,
+                                         previous_labels=old_labels if old_labels else None)
         self._stationary_world_anchor = self._settling_world_anchor = None
         self.last_named = self.last_lock = self.last_facing_at = float("-inf")
         self.last_facing = ""
@@ -233,15 +259,119 @@ class StandaloneRoleTracker:
                 self.locator.detector.reset_player_tracking()
             self.locator = PlayerLocator(profile, locator_settings(map_id), world_geometry)
             self.key = key
-            self._clear_position()
+            self._clear_position(now=self.last_capture, reason="locator_replaced")
         return self.locator
 
     def _recent_facing(self, now):
         return self.last_facing if 0 <= now - self.last_facing_at <= _OCCLUSION_SECONDS else ""
 
-    def _facing(self, detector, frame, feet, now, facing_confirmed):
-        if not facing_confirmed:
-            return "", 0., 0.
+    def _log_facing_calibration(self, now, event, reason, direction, *, walk=None, feet=None,
+                                world=None, step_x=None, scores=None, winner=None,
+                                previous_labels=None, detail=""):
+        side = "left" if direction == -1 else "right" if direction == 1 else "-"
+        key = side, reason
+        if (event not in ("label_learned", "labels_reset")
+                and 0 <= now - self._facing_log_at.get(key, -math.inf) < 1.):
+            self._facing_log_suppressed[key] = self._facing_log_suppressed.get(key, 0) + 1
+            return
+        self._facing_log_at[key] = now
+        suppressed = self._facing_log_suppressed.pop(key, 0)
+        labels = self._walking_template_labels
+        msg = (f"[朝向校准] event={event} reason={reason} direction={side} template_side={winner or '-'}"
+               f" learned_left={labels.get(-1, '-')} learned_right={labels.get(1, '-')}")
+        if scores is None:
+            msg += " raw_left=- raw_right=- margin=-"
+        else:
+            right, left = scores
+            msg += f" raw_left={left:.3f} raw_right={right:.3f} margin={abs(right-left):.3f}"
+        if walk is None:
+            msg += " walk_age_ms=- samples=-"
+        else:
+            msg += f" walk_age_ms={round((now-walk.start_at)*1000)} samples={walk.samples}"
+        if world is None or walk is None:
+            msg += " world_dx=- world_dy=-"
+        else:
+            msg += f" world_dx={world[0]-walk.world[0]:.2f} world_dy={world[1]-walk.world[1]:.2f}"
+        if feet is None or walk is None:
+            msg += " screen_dx=- screen_dy=-"
+        else:
+            msg += f" screen_dx={feet[0]-walk.feet[0]:.2f} screen_dy={feet[1]-walk.feet[1]:.2f}"
+        if step_x is not None:
+            msg += f" world_x_min={max(14., step_x*1.5):.2f}"
+        if previous_labels is not None:
+            msg += f" previous_left={previous_labels.get(-1, '-')} previous_right={previous_labels.get(1, '-')}"
+        self.log(f"{msg} suppressed={suppressed}{detail}")
+
+    def _observe_facing_walk(self, direction, winner, feet, now, sample, scores):
+        basis, world, step_x = sample
+        walk = self._facing_walk
+        shift_x = 0. if walk is None else direction * (world[0] - walk.world[0])
+        reason = ""
+        if walk is None:
+            reason = "walk_started"
+        elif walk.direction != direction:
+            reason = "direction_changed"
+        elif walk.winner != winner:
+            reason = "template_side_changed"
+        elif walk.basis != basis:
+            reason = "world_basis_changed"
+        elif not 0 < now - walk.last_at <= .12:
+            reason = "sample_gap"
+        elif now - walk.start_at > .45:
+            reason = "walk_window_expired"
+        elif not -3. <= shift_x <= 80.:
+            reason = "world_x_out_of_range"
+        elif abs(world[1] - walk.world[1]) > 4.:
+            reason = "world_y_shift"
+        elif abs(feet[1] - walk.feet[1]) > 5.:
+            reason = "screen_y_shift"
+        sample_log = dict(walk=walk, feet=feet, world=world, step_x=step_x, scores=scores, winner=winner)
+        if reason:
+            self._facing_walk = _FacingWalk(direction, winner, basis, now, now, world, feet)
+            if walk is None:
+                sample_log["walk"] = self._facing_walk
+            self._log_facing_calibration(now, "walk_reset" if walk else "sample", reason, direction, **sample_log)
+            return
+        walk.last_at = now
+        walk.samples += 1
+        screen_shift = direction * (feet[0] - walk.feet[0])
+        if walk.samples < 3:
+            reason = "insufficient_samples"
+        elif not now - walk.start_at >= .12:
+            reason = "walk_duration_short"
+        elif not screen_shift >= 6.:
+            reason = "screen_x_insufficient"
+        elif not shift_x >= max(14., step_x * 1.5):
+            reason = "world_x_insufficient"
+        if reason:
+            self._log_facing_calibration(now, "sample", reason, direction, **sample_log)
+            return
+        # Both commanded directions must independently produce real movement
+        # and support opposite visual labels before either is usable.
+        if self._walking_template_labels.get(-direction) == winner:
+            previous = self._walking_template_labels.copy()
+            self._walking_template_labels.clear()
+            self._log_facing_calibration(now, "labels_reset", "opposite_label_collision", direction,
+                                         previous_labels=previous, **sample_log)
+        learned = self._walking_template_labels.get(direction) != winner
+        self._walking_template_labels[direction] = winner
+        if learned:
+            reason = "calibration_complete" if len(self._walking_template_labels) == 2 else "side_confirmed"
+            self._log_facing_calibration(now, "label_learned", reason, direction, **sample_log)
+        else:
+            self._log_facing_calibration(now, "sample", "side_already_confirmed", direction, **sample_log)
+
+    def _facing(self, detector, frame, feet, now, facing_confirmed, direction, walk_sample,
+                walk_blocker="no_fresh_world"):
+        automatic_ready = len(self._walking_template_labels) == 2
+        if not (facing_confirmed or automatic_ready or walk_sample is not None):
+            walk = self._facing_walk
+            self._facing_walk = None
+            if walk is not None or direction in (-1, 1):
+                side = direction if direction in (-1, 1) else walk.direction
+                self._log_facing_calibration(now, "walk_reset" if walk else "sample", walk_blocker,
+                                             side, walk=walk, feet=feet)
+            return "", 0., 0., "auto_facing_unverified"
         # Reset the diagnostic scores, including calls that exit without a usable crop.
         detector.last_facing_scores = (0., 0.)
         previous_feature = detector.last_feature_bbox
@@ -253,11 +383,34 @@ class StandaloneRoleTracker:
         margin = abs(right - left)
         score = max(right, left)
         winner = "right" if right > left else "left"
-        if (math.isfinite(score) and math.isfinite(margin) and face == winner
-                and score >= FACING_SWITCH_MIN_SCORE and margin >= FACING_SWITCH_MIN_MARGIN):
+        reliable = math.isfinite(score) and math.isfinite(margin) and face == winner
+        if not (facing_confirmed or automatic_ready):
+            if reliable and score >= .75 and margin >= .12:
+                self._observe_facing_walk(direction, winner, feet, now, walk_sample, (right, left))
+            else:
+                walk = self._facing_walk
+                self._facing_walk = None
+                if not math.isfinite(score) or not math.isfinite(margin):
+                    reason = "invalid_scores"
+                elif right == left == 0.:
+                    reason = "no_usable_template_scores"
+                elif score < .75:
+                    reason = "weak_template_score"
+                elif margin < .12:
+                    reason = "weak_template_margin"
+                else:
+                    reason = "template_side_unstable"
+                self._log_facing_calibration(now, "walk_reset" if walk else "sample", reason, direction,
+                                             walk=walk, feet=feet, world=walk_sample[1], step_x=walk_sample[2],
+                                             scores=(right, left), winner=winner)
+            if len(self._walking_template_labels) < 2:
+                return "", 0., 0., "auto_facing_unverified"
+        if reliable and score >= FACING_SWITCH_MIN_SCORE and margin >= FACING_SWITCH_MIN_MARGIN:
+            if not facing_confirmed:
+                face = "right" if face == self._walking_template_labels[1] else "left"
             self.last_facing, self.last_facing_at = face, now
-            return face, score, margin
-        return self._recent_facing(now), 0., 0.
+            return face, score, margin, "manual_template" if facing_confirmed else "movement_calibrated_template"
+        return self._recent_facing(now), 0., 0., "weak_template_match"
 
     @staticmethod
     def _white_flash(previous, frame, box):
@@ -621,13 +774,13 @@ class StandaloneRoleTracker:
                 return estimate("minimap_excursion_pending", **options, predicted_feet=measured_feet,
                                 prediction_source="held")
             self._stationary_world_anchor = self._settling_world_anchor = None
-            # Earlier jitter can reject the world fit after the current dot
-            # returns. Use the short visual fallback without restoring that fit.
+            # The dot can jump by a full vertical pixel. Let that frame use
+            # the visual grace period while keeping its world fit provisional.
             if (not extended and not movement_active and projection_delta is not None
-                    and projection_delta <= _LOST_STATIONARY_MAX_SCREEN_SHIFT
+                    and projection_delta <= _SHORT_EXCURSION_MAX_SCREEN_SHIFT
                     and minimap_delta is not None
-                    and abs(minimap_delta[0]) <= _COMBAT_JITTER_MINIMAP_PX
-                    and abs(minimap_delta[1]) <= _COMBAT_SETTLED_VERTICAL_PX):
+                    and abs(minimap_delta[0]) <= _COMBAT_OUTLIER_PX + 1e-6
+                    and abs(minimap_delta[1]) <= _SHORT_EXCURSION_MAX_VERTICAL_PX + 1e-6):
                 max_age = _OCCLUSION_SECONDS
                 return short_estimate("minimap_excursion_pending")
             return estimate("minimap_excursion_pending")
@@ -714,7 +867,7 @@ class StandaloneRoleTracker:
             self.next_scan = now
             self.last_capture = self.last_capture_received = float("-inf")
             self.duplicate_captures = 0
-            self._clear_position()
+            self._clear_position(now=now)
         received = time.monotonic()
         if now <= self.last_capture:
             self.duplicate_captures += 1
@@ -726,6 +879,10 @@ class StandaloneRoleTracker:
                     and self.last_capture - now <= _DUPLICATE_CAPTURE_GRACE and 0 <= age <= _OCCLUSION_SECONDS)
             if not held or direction or movement_active:
                 self._stationary_world_anchor = self._settling_world_anchor = None
+            walk = self._facing_walk
+            if walk is not None and len(self._walking_template_labels) < 2:
+                self._log_facing_calibration(self.last_capture, "sample", "capture_not_new",
+                                             walk.direction, walk=walk)
             return RoleObservation(calibrated=profile is not None, identity=Path(profile).name if profile else None,
                                    last_bbox=self.last_box if held else None,
                                    predicted_feet=self.motion_reference[1] if held else None,
@@ -778,23 +935,31 @@ class StandaloneRoleTracker:
         minimap_world = packet.get("registered_minimap_world")
         context = packet.get("world_context") or {}
         native_stamp = now + self.clock_offset
-        if (minimap_world is None and map_id is not None and map_id != _SUBWAY_WRAITH_MAP
-                and confirmed_map_id == map_id and isinstance(geometry, dict)
-                and str(geometry.get("map_id")).lstrip("0") == str(map_id).lstrip("0")
-                and str(context.get("map_id")).lstrip("0") == str(map_id).lstrip("0")
-                and packet.get("yellow") and context.get("frame_at") == context.get("observed_at") == native_stamp
-                and PlayerCameraPrior.fresh(context, native_stamp)):
+        world_scope_current = (
+            map_id is not None and map_id != _SUBWAY_WRAITH_MAP
+            and confirmed_map_id == map_id and isinstance(geometry, dict)
+            and str(geometry.get("map_id")).lstrip("0") == str(map_id).lstrip("0")
+            and str(context.get("map_id")).lstrip("0") == str(map_id).lstrip("0")
+        )
+        fresh_native_world = (
+            world_scope_current and packet.get("yellow")
+            and context.get("frame_at") == context.get("observed_at") == native_stamp
+            and PlayerCameraPrior.fresh(context, native_stamp)
+        )
+        if minimap_world is None and fresh_native_world:
             minimap_world = tuple(context["world"])
         options = dict(nameplate_template=tag, identity=Path(profile).name, calibrated=True,
                        calibration_message=refresh_message, yellow_status=yellow_status,
                        search_bbox=prior.get("roi"), minimap_dot=minimap_dot,
                        minimap_world_sample=(now, *minimap_world) if minimap_world is not None else None)
         if packet.get("conflicted") or (prior.get("conflicted") and not packet.get("observed")):
-            self._clear_position()
+            self._clear_position(now=now, reason="identity_conflict")
             return RoleObservation(**options, estimate_diagnostic=RoleEstimateDiagnostic("identity_conflict"))
         bbox, feet = packet.get("player_bbox"), packet.get("feet")
         if (not packet.get("name_loaded") or not packet.get("observed") or bbox is None or feet is None
                 or not detector.player_localization_is_fresh()):
+            walk = self._facing_walk
+            self._facing_walk = None
             # Directional estimates require current yellow position on the confirmed map.
             # The positional extension does not mint combat proof for an estimated or lost frame.
             directional = (stationary_directional_combat and minimap_world is not None
@@ -805,6 +970,11 @@ class StandaloneRoleTracker:
                 frame, now, packet, prior, stationary_symmetric_combat=stationary_symmetric_combat,
                 stationary_directional_combat=directional, direction=direction, movement_active=movement_active)
             occlusion_diagnostic = occluded["estimate_diagnostic"]
+            if (not facing_confirmed and len(self._walking_template_labels) < 2
+                    and (walk is not None or direction in (-1, 1))):
+                side = direction if direction in (-1, 1) else walk.direction
+                self._log_facing_calibration(now, "walk_reset" if walk else "sample", "role_unconfirmed",
+                                             side, walk=walk, detail=f" estimate_reason={occlusion_diagnostic.reason}")
             if (occlusion_diagnostic.stationary_blocker == "minimap_outlier_pending"
                     or occlusion_diagnostic.reason in ("stationary_anchor_hold", "minimap_excursion_pending")):
                 options["minimap_world_sample"] = None
@@ -832,8 +1002,26 @@ class StandaloneRoleTracker:
                 self._stationary_world_anchor = previous_anchor
             elif fresh and jump <= _COMBAT_JITTER_MINIMAP_PX:
                 self._stationary_world_anchor = basis, tuple(context["world"]), now, camera, feet
-        facing, face_score, face_margin = self._facing(
-            detector, frame if visual_frame is None else visual_frame, feet, now, facing_confirmed)
+        walk_sample = None
+        if direction not in (-1, 1):
+            walk_blocker = "horizontal_input_released"
+        elif not movement_active:
+            walk_blocker = "movement_inactive"
+        elif not world_scope_current:
+            walk_blocker = "world_scope_unavailable"
+        elif not packet.get("yellow"):
+            walk_blocker = "yellow_missing"
+        elif not fresh_native_world:
+            walk_blocker = "no_fresh_world"
+        else:
+            walk_blocker = "invalid_world_basis"
+            steps = context.get("steps") or ()
+            basis = context.get("world_basis")
+            if basis is not None and len(steps) == 2 and math.isfinite(steps[0]) and steps[0] > 0:
+                walk_sample = basis, tuple(context["world"]), steps[0]
+        facing, face_score, face_margin, pose_status = self._facing(
+            detector, frame if visual_frame is None else visual_frame, feet, now,
+            facing_confirmed, direction, walk_sample, walk_blocker)
         nameplate_box = None
         source = packet.get("detector_source", "")
         if part is not None and "nametag" in source:
@@ -848,5 +1036,5 @@ class StandaloneRoleTracker:
         feature = (packet.get("feature_identity") or {}).get("candidate") or {}
         score = evidence.get("glyph_score") if nameplate_box else feature.get("score")
         return RoleObservation(bbox=self.last_box, last_bbox=self.last_box, feet=feet, nameplate_box=nameplate_box,
-                               facing=facing, face_score=face_score, face_margin=face_margin,
+                               facing=facing, face_score=face_score, face_margin=face_margin, pose_status=pose_status,
                                feature_bbox=packet.get("feature_bbox"), score=float(score or .85), **options)
