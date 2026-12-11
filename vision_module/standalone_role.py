@@ -541,6 +541,17 @@ class StandaloneRoleTracker:
             return in_frame(point) and math.dist(point, measured_feet) <= max_shift
 
         options = dict(last_bbox=self.last_box, facing=self._recent_facing(now))
+
+        def short_estimate(provisional_reason=None):
+            if self._white_flash(previous, frame, self.last_box):
+                return estimate(provisional_reason or "flash_hold", **options,
+                                predicted_feet=measured_feet, prediction_source="held")
+            flow_feet = predict_actor_feet(previous, frame, self.last_box, measured_feet)
+            if bounded(flow_feet):
+                return estimate(provisional_reason or "optical_flow", **options,
+                                predicted_feet=flow_feet, prediction_source="flow")
+            return estimate(provisional_reason or "short_position_hold", **options)
+
         point = raw_point
         if point is not None and all(math.isfinite(value) for value in point):
             projection_delta = math.dist(point, measured_feet)
@@ -610,6 +621,15 @@ class StandaloneRoleTracker:
                 return estimate("minimap_excursion_pending", **options, predicted_feet=measured_feet,
                                 prediction_source="held")
             self._stationary_world_anchor = self._settling_world_anchor = None
+            # Earlier jitter can reject the world fit after the current dot
+            # returns. Use the short visual fallback without restoring that fit.
+            if (not extended and not movement_active and projection_delta is not None
+                    and projection_delta <= _LOST_STATIONARY_MAX_SCREEN_SHIFT
+                    and minimap_delta is not None
+                    and abs(minimap_delta[0]) <= _COMBAT_JITTER_MINIMAP_PX
+                    and abs(minimap_delta[1]) <= _COMBAT_SETTLED_VERTICAL_PX):
+                max_age = _OCCLUSION_SECONDS
+                return short_estimate("minimap_excursion_pending")
             return estimate("minimap_excursion_pending")
         if not world_blocker and not bounded(point):
             world_blocker = "world_projection_drift"
@@ -677,12 +697,7 @@ class StandaloneRoleTracker:
                             directional_stationary_estimate=directional and extended)
         if extended:
             return estimate(world_blocker or stationary_blocker, lost_stationary_owner=lost_owner)
-        if self._white_flash(previous, frame, self.last_box):
-            return estimate("flash_hold", **options, predicted_feet=measured_feet, prediction_source="held")
-        point = predict_actor_feet(previous, frame, self.last_box, measured_feet)
-        if bounded(point):
-            return estimate("optical_flow", **options, predicted_feet=point, prediction_source="flow")
-        return estimate("short_position_hold", **options)
+        return short_estimate()
 
     def update(self, frame, now, *, map_id=None, proposals=(), minimap_box=None, direction=0, stream_epoch=None,
                stationary_symmetric_combat=False, stationary_directional_combat=False, confirmed_map_id=None,

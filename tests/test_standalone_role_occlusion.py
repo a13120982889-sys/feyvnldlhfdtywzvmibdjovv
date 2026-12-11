@@ -431,6 +431,72 @@ class StandaloneRoleOcclusionTests(TestCase):
                 self.assertEqual(confirmed.bbox, confirmed_box)
                 self.assertEqual(confirmed.minimap_world_sample, (10.21, 200., 300.))
 
+    def test_recent_minimap_excursion_uses_only_the_short_visual_fallback(self):
+        self.tracker.geometry = SimpleNamespace(get=lambda _, data={"map_id": 1}: data, close=Mock())
+        self.packet["yellow"] = True
+        cases = (
+            ("flash at 94 ms", .094, .6, True, False, "held", FEET),
+            ("box at 31 ms", .031, 8.2, False, False, "", None),
+            ("flow", .094, .6, False, False, "flow", (174, 141)),
+            ("active tap", .094, .6, True, True, "", None),
+        )
+        for case, age, shift, flash, moving, source, feet in cases:
+            with self.subTest(case=case):
+                self._configure_combat_jitter()
+                self.tracker._settling_world_anchor = self.tracker._stationary_world_anchor
+                now = 10. + age
+                # The live trace records the current dot and the elapsed age.
+                # Two preceding excursions reproduce the history rejection.
+                offsets = [(now - .18, 0., 0.), (now - .12, 2., 0.),
+                           (now - .06, 2., 0.), (now, 0., 0.)]
+                self.world_prior["anchor_age"] = age
+                with (patch.object(self.tracker, "_white_flash", return_value=flash),
+                      patch("vision_module.standalone_role.predict_actor_feet", return_value=feet)):
+                    provisional = self._jitter_observation(
+                        now, offsets, screen=(FEET[0] + shift, FEET[1]),
+                        confirmed_map_id="1", movement_active=moving)
+
+                diagnostic = provisional.estimate_diagnostic
+                self.assertEqual(diagnostic.reason, "minimap_excursion_pending")
+                self.assertEqual(diagnostic.stationarity_trace["jitter_reject_reason"], "minimap_excursion")
+                self.assertEqual(diagnostic.minimap_delta_px, (0., 0.))
+                self.assertAlmostEqual(diagnostic.projection_delta_px, shift)
+                self.assertAlmostEqual(diagnostic.lock_age_s, age)
+                if not moving:
+                    self.assertEqual(diagnostic.limit_s, .20)
+                self.assertEqual((provisional.prediction_source, provisional.last_bbox, provisional.predicted_feet),
+                                 (source, None if moving else BODY, feet))
+                self.assertIsNone(provisional.bbox)
+                self.assertIsNone(provisional.world_prediction_age_s)
+                self.assertIsNone(provisional.lost_stationary_owner)
+                self.assertIsNone(provisional.minimap_world_sample)
+                self.assertIsNone(self.tracker._stationary_world_anchor)
+                self.assertIsNone(self.tracker._settling_world_anchor)
+                self.assertEqual(self.tracker.last_lock, 10.)
+
+                self.packet["observed"] = True
+                confirmed = self.tracker.update(self.frame, now + .03, map_id="1", confirmed_map_id="1")
+                self.assertEqual((confirmed.bbox, confirmed.feet), (BODY, FEET))
+                self.assertEqual(confirmed.minimap_world_sample, (now + .03, 200., 300.))
+
+    def test_minimap_excursion_cannot_restore_the_short_fallback_at_516_ms(self):
+        self._configure_combat_jitter()
+        earlier = self._jitter_observation(
+            10.35, [(10.19, 0., 0.), (10.27, 0., 0.), (10.35, 0., 0.)])
+        self.assertEqual(earlier.prediction_source, "world")
+        self.assertEqual(self.tracker._stationary_world_anchor[2], 10.35)
+
+        pending = self._jitter_observation(
+            10.516, [(10.35, 0., 0.), (10.406, 2., 0.), (10.46, 2., 0.), (10.516, 0., 0.)])
+        self.assertEqual(pending.estimate_diagnostic.reason, "minimap_excursion_pending")
+        self.assertAlmostEqual(pending.estimate_diagnostic.lock_age_s, .516)
+        self.assertIsNone(pending.last_bbox)
+        self.assertIsNone(pending.predicted_feet)
+        self.assertIsNone(pending.world_prediction_age_s)
+        self.assertIsNone(pending.lost_stationary_owner)
+        self.assertIsNone(self.tracker._stationary_world_anchor)
+        self.assertIsNone(self.tracker._settling_world_anchor)
+
     def test_directional_jitter_holds_the_dated_pose_without_publishing_world_evidence(self):
         self.tracker.geometry = SimpleNamespace(get=lambda _, data={"map_id": 1}: data, close=Mock())
         self.packet["yellow"] = True
