@@ -1889,6 +1889,85 @@ class CombatHandoffSimulationTest(unittest.TestCase):
                 self.assertEqual(sim.keys.attacks, [sim.side] if acked else [])
                 self.assertEqual(sim.keys.direction_presses, [sim.side] * (1 if acked else 2))
 
+    def test_completed_normal_turn_survives_388_ms_of_role_occlusion(self):
+        outcomes = ("fresh", "stale then fresh", "same world", "expired", "new ack", "opposite pose",
+                    "opposite input", "new map", "new epoch", "moved", "moved in world", "crossed")
+        for outcome in outcomes:
+            with self.subTest(outcome=outcome):
+                sim = Simulation(9197)
+                bot = sim.bot
+                bot.set_attack_pattern("normal", .12, .21)
+                bot.SMART_TURN_HOLD_MIN = bot.SMART_TURN_HOLD_MAX = .12
+                offset = sim.sign * 42
+                data = {"map_id": "map", "timing": {"capture_epoch": 1}}
+                if outcome in ("same world", "moved in world"):
+                    data["minimap_world_sample"] = (sim.clock.now, 100, 200)
+                sim.observe(other(sim.side), offset, frame_data=data)
+
+                sim.observe(None, offset, span=.13, predicted_player=True)
+                released = bot._smart_released_turn
+                self.assertTrue(released and released[2])
+                self.assertFalse(sim.keys.held & HORIZONTAL)
+                sim.observe(None, offset, span=.37, predicted_player=True)
+                self.assertEqual(bot._smart_released_turn, released)
+                self.assertFalse(sim.keys.held & HORIZONTAL)
+                self.assertFalse(sim.keys.attacks)
+
+                resume_after = .235 if outcome == "expired" else .018
+                data = {"map_id": "other" if outcome == "new map" else "map",
+                        "timing": {"capture_epoch": 2 if outcome == "new epoch" else 1}}
+                if outcome in ("same world", "moved in world"):
+                    world_x = 103 if outcome == "same world" else 161
+                    data["minimap_world_sample"] = (sim.clock.now + resume_after, world_x, 200)
+                if outcome == "new ack":
+                    sim.keys.ack = (sim.side, sim.clock.now - .10)
+                if outcome == "opposite input":
+                    sim.keys.held.add(other(sim.side))
+                if outcome in ("same world", "moved"):
+                    sim.player_x += 60
+                if outcome == "fresh":
+                    sim.player_x += sim.sign * 15
+                facing = other(sim.side) if outcome == "opposite pose" else None
+                if outcome == "crossed":
+                    offset = -offset
+
+                stale = sim.clock.now - .26 if outcome == "stale then fresh" else None
+                sim.observe(facing, offset, span=resume_after, captured_at=stale, frame_data=data)
+                if outcome == "stale then fresh":
+                    self.assertFalse(sim.keys.attacks)
+                    self.assertEqual(sim.keys.direction_presses, [sim.side])
+                    sim.observe(None, offset, span=.024, frame_data=data)
+
+                ready = outcome in ("fresh", "stale then fresh", "same world")
+                self.assertEqual(sim.keys.attacks, [sim.side] if ready else [])
+                self.assertEqual(sim.keys.direction_presses, [sim.side] if ready else [
+                    sim.side, other(sim.side) if outcome == "crossed" else sim.side,
+                ])
+
+    def test_388_ms_role_occlusion_does_not_complete_a_short_normal_turn(self):
+        sim = Simulation(9198)
+        bot = sim.bot
+        bot.set_attack_pattern("normal", .12, .21)
+        bot.SMART_TURN_HOLD_MIN = bot.SMART_TURN_HOLD_MAX = .12
+        offset = sim.sign * 42
+        logs = []
+        bot.log = logs.append
+        sim.observe(other(sim.side), offset)
+        sim.observe(None, offset, span=.09, predicted_player=True, frame_data={
+            "role_estimate_diagnostic": SimpleNamespace(reason="held", world_blocker="world_missing",
+                                                       stationary_blocker="movement_input"),
+            "directional_observation": {},
+        })
+        self.assertFalse(bot._smart_released_turn[2])
+        self.assertFalse(sim.keys.held & HORIZONTAL)
+        self.assertTrue(any("blocker=role_unconfirmed" in line
+                            and "estimate_reason=held world_blocker=world_missing stationary_blocker=movement_input" in line
+                            and "directional_observation=1 released_turn=incomplete" in line for line in logs))
+
+        sim.observe(None, offset, span=.388)
+        self.assertFalse(sim.keys.attacks)
+        self.assertEqual(sim.keys.direction_presses, [sim.side, sim.side])
+
     def test_directional_attack_does_not_step_away_from_a_touching_monster(self):
         for side, offset in (("left", -12), ("right", 12)):
             with self.subTest(side=side):

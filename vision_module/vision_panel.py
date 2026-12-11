@@ -1904,7 +1904,9 @@ class VisionPanel:
                                         mob for mob in self._last_yolo_preview_mobs or () if mob[1:5] not in copies)
                             player_hint = tuple(st.bbox)
                             player_seen_at = now
-                            player_reference = (context, f, capture_mono, sample.sequence if sample is not None else None)
+                            player_reference = (context, f, capture_mono,
+                                                sample.sequence if sample is not None else None,
+                                                getattr(st, "minimap_world_sample", None))
                             ax, ay = self._update_anchor(*st.foot())
                             roi = self._yolo_rect(ax, ay, f.shape[1], f.shape[0])
                             if group_attack:
@@ -2129,9 +2131,13 @@ class VisionPanel:
                             confirmed_reference=group_reference)
                     directional_observation = None
                     if (not group_attack and cw_yolo and use_full_frame_candidates
-                            and sample is not None and yolo_ran and directional_candidates):
-                        directional_observation = self._directional_world_observation(
-                            sample, st, context[0], directional_candidates, check_level=check_level)
+                            and sample is not None and yolo_ran):
+                        confirmed_world = (player_reference[4] if player_reference is not None
+                                           and player_reference[0] is context
+                                           and getattr(st, "last_confirmed_bbox", None) == player_hint else None)
+                        directional_observation = VisionPanel._directional_observation(
+                            self, sample, st, context[0], directional_candidates, check_level=check_level,
+                            confirmed_mobs=mobs, confirmed_world=confirmed_world)
                     self._last_frame = f
                     # 每隔几帧用当前检测结果复核待确认目标。
                     attack = getattr(self, "_monster_attack", None)
@@ -2194,7 +2200,7 @@ class VisionPanel:
                         self._result_group_hold_mobs = group_hold_mobs
                         self._result_group_observation_required = observation_required
                         if group_generation == getattr(self, "_group_observation_generation", 0):
-                            self._result_directional_world_observation = directional_observation
+                            self._result_directional_observation = directional_observation
                         VisionPanel._publish_group_observation(self, group_scope, observation)
                         if (preview_scope is not None and observation is not None
                                 and observation["owner_state"] == "confirmed"):
@@ -2249,7 +2255,7 @@ class VisionPanel:
         """Invalidate the published history under the result lock."""
         self._group_observation_generation = getattr(self, "_group_observation_generation", 0) + 1
         self._result_group_observation = None
-        self._result_directional_world_observation = None
+        self._result_directional_observation = None
         self._group_observations = ()
 
     def _publish_group_observation(self, scope, observation):
@@ -2270,40 +2276,60 @@ class VisionPanel:
         self._group_observations = history
         self._result_group_observation = observation
 
-    def _directional_world_observation(self, sample, state, map_id, candidates, *, check_level):
-        if (state is None or not state.locked or not state.predicted
-                or state.prediction_source != "world" or state.extended_world_estimate
-                or not self.yolo.supports_dying_observation):
+    def _directional_observation(self, sample, state, map_id, candidates, *, check_level,
+                                 confirmed_mobs=(), confirmed_world=None):
+        """同一采集帧内发布人物依据、活怪框与死亡框。"""
+        if state is None or not state.locked or not getattr(self.yolo, "supports_dying_observation", False):
             return None
-        diagnostic = state.estimate_diagnostic
-        if diagnostic is None or diagnostic.reason != "world_prediction" or diagnostic.world_blocker:
-            return None
-        lock_age, anchor_age = diagnostic.lock_age_s, diagnostic.anchor_age_s
-        trace = diagnostic.stationarity_trace or {}
-        shift = diagnostic.projection_delta_px
-        reference_feet = trace.get("confirmed_feet")
-        feet = state.predicted_feet
-        if (lock_age is None or not 0 < lock_age <= .20 or anchor_age is None or not 0 <= anchor_age <= .20
-                or trace.get("direction") != 0 or trace.get("horizontal_moving") is not False
-                or shift is None or not 0 <= shift <= 24
-                or not reference_feet or not feet or abs(feet[1] - reference_feet[1]) > 14):
-            return None
-        owner = self._group_projected_bbox(state.last_confirmed_bbox, feet)
-        if owner is None:
-            return None
-        if check_level:
-            candidates = self.yolo._filter_same_level(owner, candidates)
-            if map_id in REGIONAL_OVERLAP_MAPS:
-                candidates = self._filter_regional_level(owner, candidates, sample.frame.shape[0])
-        if map_id == TOMB_I:
-            candidates = filter_tomb_scenery(sample.frame, candidates)
-            candidates = self._remove_group_avatar(sample.frame, owner, candidates)
-            candidates = filter_tomb_group_duplicates(sample.frame, candidates)
+        if not state.predicted and state.bbox is not None:
+            owner, lock_age, position = state.bbox, 0., "confirmed"
+            candidates = confirmed_mobs or ()
+        else:
+            position = state.prediction_source
+            diagnostic = state.estimate_diagnostic
+            if diagnostic is None or position not in ("world", "held") or state.extended_world_estimate:
+                return None
+            lock_age = diagnostic.lock_age_s
+            trace = diagnostic.stationarity_trace or {}
+            feet = state.predicted_feet
+            reference_feet = trace.get("confirmed_feet")
+            if (lock_age is None or not 0 < lock_age <= .20 or trace.get("direction") != 0
+                    or trace.get("horizontal_moving") is not False or not reference_feet or not feet
+                    or abs(feet[1] - reference_feet[1]) > 14):
+                return None
+            if position == "world":
+                anchor_age, shift = diagnostic.anchor_age_s, diagnostic.projection_delta_px
+                if (diagnostic.reason != "world_prediction" or diagnostic.world_blocker
+                        or anchor_age is None or not 0 <= anchor_age <= .20 or shift is None or not 0 <= shift <= 24):
+                    return None
+            else:
+                # 沿用画面脚底需要独立小地图证明角色仍在最后确认的位置。
+                current_world = state.minimap_world_sample
+                if (diagnostic.reason != "flash_hold" or current_world is None or confirmed_world is None
+                        or current_world[0] != sample.captured_mono
+                        or abs(current_world[0] - confirmed_world[0] - lock_age) > .05
+                        or not 0 < current_world[0] - confirmed_world[0] <= .20
+                        or not abs(current_world[1] - confirmed_world[1]) <= 8
+                        or not abs(current_world[2] - confirmed_world[2]) <= 6
+                        or tuple(feet) != tuple(reference_feet)):
+                    return None
+            owner = self._group_projected_bbox(state.last_confirmed_bbox, feet)
+            if owner is None:
+                return None
+            if check_level:
+                candidates = self.yolo._filter_same_level(owner, candidates)
+                if map_id in REGIONAL_OVERLAP_MAPS:
+                    candidates = self._filter_regional_level(owner, candidates, sample.frame.shape[0])
+            if map_id == TOMB_I:
+                candidates = filter_tomb_scenery(sample.frame, candidates)
+                candidates = self._remove_group_avatar(sample.frame, owner, candidates)
+                candidates = filter_tomb_group_duplicates(sample.frame, candidates)
+            candidates = self._filter_monster_size(candidates)
         return {
             "map_id": map_id, "capture_epoch": sample.epoch, "capture_sequence": sample.sequence,
             "capture_ts": sample.captured_at, "captured_mono": sample.captured_mono,
-            "owner_bbox": owner, "owner_age_s": lock_age,
-            "live_mobs": tuple(self._filter_monster_size(candidates)),
+            "owner_bbox": tuple(owner), "owner_age_s": lock_age, "position_source": position,
+            "live_mobs": tuple(candidates),
             "dying_mobs": tuple(self.yolo.dying_detections), "dying_supported": True,
         }
 
@@ -2799,7 +2825,7 @@ class VisionPanel:
             timing = getattr(self, "_result_timing", None) if current else None
             map_context = getattr(self, "_result_map", None) if current else None
             observation = getattr(self, "_result_group_observation", None) if current else None
-            directional = getattr(self, "_result_directional_world_observation", None) if current else None
+            directional = getattr(self, "_result_directional_observation", None) if current else None
             observations = getattr(self, "_group_observations", ()) if current else ()
             player = self.last_state if current else None
             estimate_diagnostic = getattr(player, "estimate_diagnostic", None)
@@ -2836,7 +2862,7 @@ class VisionPanel:
                     "group_observation_required": getattr(self, "_result_group_observation_required", False),
                     "group_observation": dict(observation) if observation is not None else None,
                     "group_observations": tuple(map(dict, observations)),
-                    "directional_world_observation": dict(directional) if directional is not None else None,
+                    "directional_observation": dict(directional) if directional is not None else None,
                     "roi": getattr(self, "_last_roi", None)}
 
     def latest_minimap_frame(self, source):

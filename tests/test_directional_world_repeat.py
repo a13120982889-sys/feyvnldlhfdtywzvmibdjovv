@@ -17,20 +17,20 @@ class DirectionalWorldRepeatTests(unittest.TestCase):
         bot.ATK_BURST_GAP_MIN = bot.ATK_BURST_GAP_MAX = 0.
         bot.SMART_ATTACK_TIMES = 1
         offset = 36 * sim.sign
-        sim.observe(sim.side, offset)
-        sim.observe(sim.side, offset, span=.22)
+        sim.observe(sim.side, offset, timing={"capture_epoch": 2}, frame_data={"map_id": "tomb"})
+        sim.observe(sim.side, offset, span=.22, timing={"capture_epoch": 2}, frame_data={"map_id": "tomb"})
         self.assertEqual(sim.keys.attacks, [sim.side])
         sim.advance(.21)
         return sim, offset
 
-    def observe_world(self, sim, offset, condition="valid", *, seq=6):
+    def observe_world(self, sim, offset, condition="valid", *, seq=6, position="world"):
         now = sim.clock.now
         owner = (sim.player_x - 13, sim.player_y, 26, 56)
         mobs = sim.mob_boxes(offset)
         timing = dict(capture_epoch=2, capture_sequence=seq, captured_mono=now)
-        player = SimpleNamespace(bbox=None, locked=True, predicted=True, prediction_source="world")
+        player = SimpleNamespace(bbox=None, locked=True, predicted=True, prediction_source=position)
         packet = dict(timing, map_id="tomb", capture_ts=now, owner_bbox=owner, owner_age_s=.12,
-                      live_mobs=mobs, dying_mobs=(), dying_supported=True)
+                      position_source=position, live_mobs=mobs, dying_mobs=(), dying_supported=True)
         captured_at = now
         if condition == "stale":
             packet["capture_ts"] = packet["captured_mono"] = now - .26
@@ -63,7 +63,7 @@ class DirectionalWorldRepeatTests(unittest.TestCase):
         elif condition == "held":
             player.prediction_source = "held"
         return sim.observe(None, None, captured_at=captured_at, timing=timing,
-                           frame_data={"player": player, "map_id": "tomb", "directional_world_observation": packet})
+                           frame_data={"player": player, "map_id": "tomb", "directional_observation": packet})
 
     def test_fresh_world_vote_repeats_only_once_without_hp_extras(self):
         sim, offset = self.ready_combat()
@@ -86,6 +86,48 @@ class DirectionalWorldRepeatTests(unittest.TestCase):
         self.assertEqual(self.observe_world(sim, offset, seq=7), {"event": "smart_hold"})
         self.assertEqual(sim.keys.attacks, [sim.side, sim.side])
         self.assertEqual(sim.keys.direction_presses, [sim.side])
+
+    def test_held_followup_uses_recent_confirmed_attack_across_the_cooldown(self):
+        sim, offset = self.ready_combat()
+        sim.advance(.60)
+        self.assertEqual(self.observe_world(sim, offset, position="held"), {"event": "smart_attack"})
+        self.assertEqual(sim.keys.attacks, [sim.side, sim.side])
+
+        sim, offset = self.ready_combat()
+        sim.advance(.72)
+        self.assertEqual(self.observe_world(sim, offset, position="held"), {"event": "smart_hold"})
+        self.assertEqual(sim.keys.attacks, [sim.side])
+
+    def test_confirmed_range_edge_only_reuses_the_prior_live_target_after_damage(self):
+        for condition in ("valid", "no recovery", "new target", "dying", "too far", "opposite pose"):
+            with self.subTest(condition=condition):
+                sim, offset = self.ready_combat()
+                bot = sim.bot
+                bot.attack_range_px = 41
+                if condition != "no recovery":
+                    bot.notify_hp_drop()
+                if condition == "new target":
+                    bot._directional_contact.target = (sim.player_x + 10, sim.player_y + 120, 26, 40)
+                target_offset = (67 if condition == "too far" else 50) * sim.sign
+                mobs = sim.mob_boxes(target_offset)
+                now = sim.clock.now
+                owner = (sim.player_x - 13, sim.player_y, 26, 56)
+                timing = dict(capture_epoch=2, capture_sequence=8, captured_mono=now)
+                packet = dict(timing, capture_ts=now, map_id="tomb", position_source="confirmed",
+                              owner_bbox=owner, owner_age_s=0., live_mobs=mobs, dying_supported=True,
+                              dying_mobs=mobs if condition == "dying" else ())
+                sim.observe(other(sim.side) if condition == "opposite pose" else sim.side, target_offset,
+                            timing=timing, frame_data={"map_id": "tomb", "directional_observation": packet})
+                if condition == "valid":
+                    self.assertEqual(sim.keys.attacks, [sim.side, sim.side])
+                    self.assertTrue(bot._directional_contact.edge_used)
+                    bot._smart_burst_until = bot._smart_tap_t = 0.
+                    sim.observe(sim.side, target_offset, timing=timing,
+                                frame_data={"map_id": "tomb", "directional_observation": packet})
+                    self.assertEqual(sim.keys.attacks, [sim.side, sim.side])
+                else:
+                    self.assertEqual(sim.keys.attacks, [sim.side])
+                self.assertEqual(sim.keys.direction_presses, [sim.side])
 
     def test_weak_or_wrong_side_world_votes_wait_in_place(self):
         cases = (
@@ -125,7 +167,7 @@ class DirectionalWorldVisionTests(unittest.TestCase):
                                 extended_world_estimate=False, world_prediction_age_s=None,
                                 predicted_feet=(94, 97), last_confirmed_bbox=(77, 43, 26, 54),
                                 estimate_diagnostic=diagnostic)
-        observation = panel._directional_world_observation(sample, state, "other", [live], check_level=False)
+        observation = panel._directional_observation(sample, state, "other", [live], check_level=False)
         self.assertEqual(observation["owner_bbox"], (81, 43, 26, 54))
         self.assertEqual(observation["capture_sequence"], 12)
         self.assertEqual(observation["live_mobs"], (live,))
@@ -140,4 +182,38 @@ class DirectionalWorldVisionTests(unittest.TestCase):
             with self.subTest(replacement=replacement):
                 state.estimate_diagnostic = replace(diagnostic, **replacement)
                 self.assertIsNone(
-                    panel._directional_world_observation(sample, state, "other", [live], check_level=False))
+                    panel._directional_observation(sample, state, "other", [live], check_level=False))
+
+    def test_held_needs_a_current_stationary_minimap_vote_and_real_flash(self):
+        panel = VisionPanel.__new__(VisionPanel)
+        panel.cfg = {}
+        panel.yolo = SimpleNamespace(supports_dying_observation=True, dying_detections=())
+        sample = SimpleNamespace(epoch=4, sequence=12, captured_at=1000.5, captured_mono=500.5,
+                                 frame=np.zeros((120, 220, 3), dtype=np.uint8))
+        live = (0.91, 122, 57, 30, 40)
+        diagnostic = RoleEstimateDiagnostic(
+            "flash_hold", lock_age_s=.12, world_blocker="world_anchor_expired",
+            stationarity_trace=dict(direction=0, horizontal_moving=False, confirmed_feet=(90, 97)),
+        )
+        state = SimpleNamespace(locked=True, predicted=True, prediction_source="held",
+                                extended_world_estimate=False, minimap_world_sample=(500.5, 702., 541.),
+                                predicted_feet=(90, 97), last_confirmed_bbox=(77, 43, 26, 54),
+                                estimate_diagnostic=diagnostic)
+        reference = (500.38, 700., 540.)
+        vote = panel._directional_observation(sample, state, "other", [live], check_level=False,
+                                             confirmed_world=reference)
+        self.assertEqual(vote["owner_bbox"], (77, 43, 26, 54))
+        self.assertEqual(vote["position_source"], "held")
+
+        self.assertIsNone(panel._directional_observation(sample, state, "other", [live], check_level=False))
+        for invalid in (
+                dict(minimap_world_sample=(500.45, 702., 541.)),
+                dict(minimap_world_sample=(500.5, 710., 541.)),
+                dict(minimap_world_sample=(500.5, 702., 547.)),
+                dict(estimate_diagnostic=replace(diagnostic, reason="capture_not_new")),
+                dict(estimate_diagnostic=replace(diagnostic, reason="minimap_outlier_pending")),
+                dict(estimate_diagnostic=replace(diagnostic, reason="stationary_anchor_hold"))):
+            with self.subTest(invalid=invalid):
+                candidate = SimpleNamespace(**(vars(state) | invalid))
+                self.assertIsNone(panel._directional_observation(sample, candidate, "other", [live],
+                                                                check_level=False, confirmed_world=reference))

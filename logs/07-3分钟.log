@@ -1,0 +1,529 @@
+# 07-3分钟
+# Halcyon [010004134] Remains <Tomb> I 实机日志，北京时间（UTC+8）
+# 完整窗口 2026-12-11 17:30:42.036 至 2026-12-11 17:33:35.521（173.485 秒，含启动与停止）
+# 实机巡航 2026-12-11 17:30:48.258 至 2026-12-11 17:33:35.521（167.263 秒，自启动延迟结束计）
+# 软件因小地图连续无法定位触发本地报警并提前停手，末尾保留关联报警事件。
+# 合并标准输出与标准错误重复项。公开副本屏蔽个人标识、连接信息与凭据。
+
+2026-12-11 17:30:42,036 - INFO - ▶ 挂机开始
+2026-12-11 17:30:42,046 - INFO -    航点: [(38, 133), (120, 133), (70, 111), (91, 111)]
+2026-12-11 17:30:42,060 - INFO - 🔄 检测线程已启动
+2026-12-11 17:30:45,193 - INFO - ✨ 加Buff: t r q（每个停留1秒，共暂停3秒）
+2026-12-11 17:30:48,252 - INFO - 🎯 新目标航点 [0] (L0): (38, 133)
+2026-12-11 17:30:48,258 - INFO - 🚀 启动延迟结束，开始巡航
+2026-12-11 17:30:48,401 - INFO - 👁️ 智能打怪：怪进入红框 ×2（目标在 left），准备攻击（本轮按 1 次）
+2026-12-11 17:30:48,410 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=6493 age_ms=89 prediction=- blocker=turn_queued side=left ack_side=- pose=- strong_pose=0 tries=0 requested_hold_ms=131
+2026-12-11 17:30:48,556 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=6504 age_ms=56 prediction=- blocker=turn_frame_after_ack side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:30:48,711 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=6512 age_ms=73 prediction=- blocker=turn_repeat_guard side=left ack_side=right pose=- strong_pose=0 tries=0
+2026-12-11 17:30:48,933 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=6526 age_ms=64 prediction=- blocker=turn_holding side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:30:49,025 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=548 death_count=NA death_overlap=NA target_xy=498.0,551.5 live_count=1 player=confirmed estimated=0 frame=6532 age_ms=45 prediction=-
+2026-12-11 17:30:49,106 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=6536 age_ms=65 prediction=- blocker=round_cooldown remaining_ms=454
+2026-12-11 17:30:49,641 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=627 death_count=NA death_overlap=NA target_xy=542.0,546.5 live_count=2 player=confirmed estimated=0 frame=6568 age_ms=59 prediction=-
+2026-12-11 17:30:49,883 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=6583 age_ms=51 prediction=- blocker=round_cooldown remaining_ms=392
+2026-12-11 17:30:50,396 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=625 death_count=NA death_overlap=NA target_xy=447.5,553.0 live_count=1 player=confirmed estimated=0 frame=6608 age_ms=96 prediction=-
+2026-12-11 17:30:50,635 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=6626 age_ms=93 prediction=- blocker=round_cooldown remaining_ms=328
+2026-12-11 17:30:51,040 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=565 death_count=NA death_overlap=NA target_xy=435.0,547.0 live_count=2 player=confirmed estimated=0 frame=6649 age_ms=103 prediction=-
+2026-12-11 17:30:51,427 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=6674 age_ms=82 prediction=- blocker=round_cooldown remaining_ms=174
+2026-12-11 17:30:51,682 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=504 death_count=NA death_overlap=NA target_xy=497.0,548.5 live_count=2 player=confirmed estimated=0 frame=6689 age_ms=78 prediction=-
+2026-12-11 17:30:52,225 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=6723 age_ms=60 prediction=- blocker=target_outside_box nearby_count=1
+2026-12-11 17:30:53,257 - INFO - 👁️ 智能打怪：怪进入红框 ×1（目标在 left），准备攻击（本轮按 1 次）
+2026-12-11 17:30:53,274 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=547 death_count=NA death_overlap=NA target_xy=232.5,549.5 live_count=1 player=confirmed estimated=0 frame=6783 age_ms=113 prediction=-
+2026-12-11 17:30:53,363 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=6792 age_ms=54 prediction=- blocker=round_cooldown remaining_ms=438
+2026-12-11 17:30:53,817 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=593 death_count=NA death_overlap=NA target_xy=312.5,546.5 live_count=1 player=confirmed estimated=0 frame=6816 age_ms=104 prediction=-
+2026-12-11 17:30:54,127 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=6838 age_ms=49 prediction=- blocker=round_cooldown remaining_ms=280
+2026-12-11 17:30:54,452 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=577 death_count=NA death_overlap=NA target_xy=330.5,544.0 live_count=1 player=confirmed estimated=0 frame=6856 age_ms=62 prediction=-
+2026-12-11 17:30:55,000 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=6887 age_ms=94 prediction=- blocker=round_cooldown remaining_ms=30
+2026-12-11 17:30:55,087 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=633 death_count=NA death_overlap=NA target_xy=376.0,550.5 live_count=1 player=confirmed estimated=0 frame=6893 age_ms=98 prediction=-
+2026-12-11 17:30:55,769 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=6935 age_ms=67 prediction=- blocker=target_outside_box nearby_count=0
+2026-12-11 17:30:56,764 - INFO - 🎯 新目标航点 [1] (L0): (120, 133)
+2026-12-11 17:30:56,780 - INFO - ✅ 到达航点 (38, 133)（盲打关闭，继续巡航）
+2026-12-11 17:31:00,015 - INFO - 👁️ 智能打怪：怪进入红框 ×1（目标在 right），准备攻击（本轮按 1 次）
+2026-12-11 17:31:00,027 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=579 death_count=NA death_overlap=NA target_xy=1075.5,546.0 live_count=1 player=confirmed estimated=0 frame=7190 age_ms=89 prediction=-
+2026-12-11 17:31:00,114 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=7196 age_ms=74 prediction=- blocker=round_cooldown remaining_ms=485
+2026-12-11 17:31:00,645 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=569 death_count=NA death_overlap=NA target_xy=1070.0,547.5 live_count=2 player=confirmed estimated=0 frame=7228 age_ms=71 prediction=-
+2026-12-11 17:31:00,881 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=7241 age_ms=85 prediction=- blocker=round_cooldown remaining_ms=334
+2026-12-11 17:31:00,988 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=7248 age_ms=63 prediction=- blocker=turn_queued side=left ack_side=right pose=- strong_pose=0 tries=0 requested_hold_ms=132
+2026-12-11 17:31:01,077 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=7252 age_ms=103 prediction=- blocker=turn_frame_after_ack side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:31:01,163 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=556 death_count=NA death_overlap=NA target_xy=448.0,548.5 live_count=1 player=confirmed estimated=0 frame=7259 age_ms=75 prediction=-
+2026-12-11 17:31:01,630 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=7287 age_ms=62 prediction=- blocker=round_cooldown remaining_ms=103
+2026-12-11 17:31:01,792 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=557 death_count=NA death_overlap=NA target_xy=441.5,548.0 live_count=1 player=confirmed estimated=0 frame=7296 age_ms=82 prediction=-
+2026-12-11 17:31:02,318 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=7329 age_ms=60 prediction=- blocker=turn_queued side=right ack_side=left pose=- strong_pose=0 tries=0 requested_hold_ms=152
+2026-12-11 17:31:02,485 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=7340 age_ms=43 prediction=- blocker=turn_repeat_guard side=right ack_side=left pose=- strong_pose=0 tries=0
+2026-12-11 17:31:02,733 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=7353 age_ms=67 prediction=- blocker=turn_frame_after_ack side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:31:02,826 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=7360 age_ms=42 prediction=- blocker=turn_holding side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:31:02,918 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=596 death_count=NA death_overlap=NA target_xy=937.0,551.0 live_count=2 player=confirmed estimated=0 frame=7364 age_ms=73 prediction=-
+2026-12-11 17:31:03,007 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=7369 age_ms=74 prediction=- blocker=round_cooldown remaining_ms=502
+2026-12-11 17:31:03,584 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=561 death_count=NA death_overlap=NA target_xy=825.0,552.5 live_count=2 player=confirmed estimated=0 frame=7404 age_ms=64 prediction=-
+2026-12-11 17:31:03,745 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=7413 age_ms=86 prediction=- blocker=round_cooldown remaining_ms=389
+2026-12-11 17:31:03,834 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=7420 age_ms=56 prediction=- blocker=turn_queued side=left ack_side=right pose=- strong_pose=0 tries=0 requested_hold_ms=139
+2026-12-11 17:31:03,998 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=7430 age_ms=55 prediction=- blocker=turn_frame_after_ack side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:31:04,084 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=7434 age_ms=80 prediction=- blocker=turn_holding side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:31:04,171 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=641 death_count=NA death_overlap=NA target_xy=806.0,543.0 live_count=2 player=confirmed estimated=0 frame=7441 age_ms=48 prediction=-
+2026-12-11 17:31:04,564 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=7461 age_ms=106 prediction=- blocker=round_cooldown remaining_ms=251
+2026-12-11 17:31:04,654 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=7470 age_ms=41 prediction=- blocker=turn_queued side=left ack_side=right pose=- strong_pose=0 tries=0 requested_hold_ms=178
+2026-12-11 17:31:04,896 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=555 death_count=NA death_overlap=NA target_xy=640.5,554.5 live_count=1 player=confirmed estimated=0 frame=7483 age_ms=62 prediction=-
+2026-12-11 17:31:05,353 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=7511 age_ms=61 prediction=- blocker=round_cooldown remaining_ms=86
+2026-12-11 17:31:05,519 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=7521 age_ms=61 prediction=- blocker=target_outside_box nearby_count=0
+2026-12-11 17:31:05,835 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=7539 age_ms=67 prediction=- blocker=turn_queued side=right ack_side=left pose=- strong_pose=0 tries=0 requested_hold_ms=119
+2026-12-11 17:31:05,927 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=7545 age_ms=68 prediction=- blocker=turn_frame_after_ack side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:31:06,037 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=606 death_count=NA death_overlap=NA target_xy=779.0,539.0 live_count=1 player=confirmed estimated=0 frame=7551 age_ms=59 prediction=-
+2026-12-11 17:31:06,142 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=7556 age_ms=95 prediction=- blocker=round_cooldown remaining_ms=481
+2026-12-11 17:31:06,680 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=582 death_count=NA death_overlap=NA target_xy=848.5,547.0 live_count=1 player=confirmed estimated=0 frame=7589 age_ms=78 prediction=-
+2026-12-11 17:31:06,916 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=7605 age_ms=57 prediction=- blocker=round_cooldown remaining_ms=332
+2026-12-11 17:31:07,314 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=618 death_count=NA death_overlap=NA target_xy=875.0,542.5 live_count=1 player=confirmed estimated=0 frame=7629 age_ms=46 prediction=-
+2026-12-11 17:31:07,699 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=7651 age_ms=74 prediction=- blocker=round_cooldown remaining_ms=227
+2026-12-11 17:31:07,943 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=604 death_count=NA death_overlap=NA target_xy=807.0,552.5 live_count=1 player=confirmed estimated=0 frame=7666 age_ms=55 prediction=-
+2026-12-11 17:31:08,482 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=7699 age_ms=47 prediction=- blocker=round_cooldown remaining_ms=73
+2026-12-11 17:31:08,568 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=603 death_count=NA death_overlap=NA target_xy=996.5,549.0 live_count=1 player=confirmed estimated=0 frame=7705 age_ms=40 prediction=-
+2026-12-11 17:31:09,169 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=526 death_count=NA death_overlap=NA target_xy=1036.0,553.0 live_count=1 player=confirmed estimated=0 frame=7741 age_ms=45 prediction=-
+2026-12-11 17:31:09,254 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=7745 age_ms=63 prediction=- blocker=round_cooldown remaining_ms=448
+2026-12-11 17:31:09,718 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=7772 age_ms=65 prediction=- blocker=target_outside_box nearby_count=1
+2026-12-11 17:31:10,444 - INFO - 👁️ 智能打怪：怪进入红框 ×1（目标在 right），准备攻击（本轮按 1 次）
+2026-12-11 17:31:10,456 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=548 death_count=NA death_overlap=NA target_xy=1048.5,548.0 live_count=1 player=confirmed estimated=0 frame=7816 age_ms=82 prediction=-
+2026-12-11 17:31:10,545 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=7822 age_ms=70 prediction=- blocker=round_cooldown remaining_ms=454
+2026-12-11 17:31:11,072 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=631 death_count=NA death_overlap=NA target_xy=864.5,551.0 live_count=1 player=confirmed estimated=0 frame=7854 age_ms=65 prediction=-
+2026-12-11 17:31:11,328 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=7868 age_ms=74 prediction=- blocker=round_cooldown remaining_ms=397
+2026-12-11 17:31:11,781 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=7897 age_ms=58 prediction=- blocker=target_outside_box nearby_count=0
+2026-12-11 17:31:13,435 - INFO - 🎯 新目标航点 [3] (L1): (91, 111)
+2026-12-11 17:31:13,447 - INFO - ✅ 到达航点 (120, 133)（盲打关闭，继续巡航）
+2026-12-11 17:31:16,702 - INFO - 🧗 进入爬绳(L1→L2 x=94)
+2026-12-11 17:31:19,977 - INFO - ✅ 爬到 L2（耗时 3.3s）
+2026-12-11 17:31:20,131 - INFO - 👁️ 智能打怪：怪进入红框 ×1（目标在 left），准备攻击（本轮按 1 次）
+2026-12-11 17:31:20,145 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=8398 age_ms=72 prediction=- blocker=turn_queued side=left ack_side=left pose=- strong_pose=0 tries=0 requested_hold_ms=123
+2026-12-11 17:31:20,234 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=8403 age_ms=78 prediction=- blocker=turn_frame_after_ack side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:31:20,319 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=567 death_count=NA death_overlap=NA target_xy=685.0,435.5 live_count=2 player=confirmed estimated=0 frame=8408 age_ms=82 prediction=-
+2026-12-11 17:31:20,408 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=8413 age_ms=85 prediction=- blocker=round_cooldown remaining_ms=489
+2026-12-11 17:31:20,939 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=664 death_count=NA death_overlap=NA target_xy=677.5,446.0 live_count=1 player=confirmed estimated=0 frame=8445 age_ms=81 prediction=-
+2026-12-11 17:31:21,179 - INFO - [打怪诊断] 单体出手等待 live_count=3 player=confirmed estimated=0 frame=8458 age_ms=94 prediction=- blocker=round_cooldown remaining_ms=429
+2026-12-11 17:31:21,645 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=496 death_count=NA death_overlap=NA target_xy=641.5,447.0 live_count=3 player=confirmed estimated=0 frame=8485 age_ms=114 prediction=-
+2026-12-11 17:31:21,955 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=8506 age_ms=76 prediction=- blocker=round_cooldown remaining_ms=183
+2026-12-11 17:31:22,206 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=572 death_count=NA death_overlap=NA target_xy=664.0,461.0 live_count=2 player=confirmed estimated=0 frame=8522 age_ms=57 prediction=-
+2026-12-11 17:31:22,734 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=8555 age_ms=42 prediction=- blocker=round_cooldown remaining_ms=41
+2026-12-11 17:31:22,820 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=582 death_count=NA death_overlap=NA target_xy=642.5,462.0 live_count=2 player=confirmed estimated=0 frame=8559 age_ms=60 prediction=-
+2026-12-11 17:31:23,434 - INFO - [打怪诊断] 单体出手等待 live_count=NA player=lost estimated=0 frame=8596 age_ms=46 prediction=- blocker=role_unconfirmed estimate_reason=short_window_expired world_blocker=- stationary_blocker=stationary_lease_unavailable directional_observation=0 released_turn=-
+2026-12-11 17:31:23,990 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=578 death_count=NA death_overlap=NA target_xy=710.5,476.0 live_count=2 player=confirmed estimated=0 frame=8626 age_ms=101 prediction=-
+2026-12-11 17:31:24,081 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=8633 age_ms=90 prediction=- blocker=round_cooldown remaining_ms=468
+2026-12-11 17:31:24,173 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=8638 age_ms=96 prediction=- blocker=turn_queued side=right ack_side=left pose=- strong_pose=0 tries=0 requested_hold_ms=121
+2026-12-11 17:31:24,264 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=8644 age_ms=91 prediction=- blocker=turn_frame_after_ack side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:31:24,351 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=640 death_count=NA death_overlap=NA target_xy=864.0,426.0 live_count=2 player=confirmed estimated=0 frame=8649 age_ms=93 prediction=-
+2026-12-11 17:31:25,031 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=8691 age_ms=63 prediction=- blocker=turn_holding side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:31:25,117 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=631 death_count=NA death_overlap=NA target_xy=665.0,480.5 live_count=1 player=confirmed estimated=0 frame=8696 age_ms=77 prediction=-
+2026-12-11 17:31:25,205 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=8703 age_ms=44 prediction=- blocker=round_cooldown remaining_ms=553
+2026-12-11 17:31:25,299 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=8708 age_ms=55 prediction=- blocker=turn_queued side=right ack_side=left pose=- strong_pose=0 tries=0 requested_hold_ms=142
+2026-12-11 17:31:25,395 - INFO - [打怪诊断] 单体出手等待 live_count=NA player=estimated estimated=1 frame=8714 age_ms=49 prediction=world blocker=role_unconfirmed estimate_reason=world_prediction world_blocker=- stationary_blocker=movement_input directional_observation=0 released_turn=incomplete
+2026-12-11 17:31:25,483 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=8718 age_ms=75 prediction=- blocker=target_outside_box nearby_count=0
+2026-12-11 17:31:25,577 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=8725 age_ms=45 prediction=- blocker=turn_repeat_guard side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:31:25,832 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=8739 age_ms=61 prediction=- blocker=turn_frame_after_ack side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:31:26,224 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=8763 age_ms=56 prediction=- blocker=turn_queued side=right ack_side=left pose=- strong_pose=0 tries=0 requested_hold_ms=184
+2026-12-11 17:31:26,615 - INFO - [打怪诊断] 单体出手等待 live_count=NA player=estimated estimated=1 frame=8786 age_ms=72 prediction=world blocker=role_unconfirmed estimate_reason=world_prediction world_blocker=- stationary_blocker=movement_input directional_observation=0 released_turn=completed
+2026-12-11 17:31:26,710 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=8790 age_ms=95 prediction=- blocker=target_outside_box nearby_count=0
+2026-12-11 17:31:26,946 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=8806 age_ms=65 prediction=- blocker=turn_repeat_guard side=left ack_side=left pose=- strong_pose=0 tries=2
+2026-12-11 17:31:27,111 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=8817 age_ms=50 prediction=- blocker=turn_queued side=left ack_side=left pose=- strong_pose=0 tries=2 requested_hold_ms=152
+2026-12-11 17:31:27,282 - INFO - 转身未确认，暂缓出手
+2026-12-11 17:31:27,298 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=8827 age_ms=77 prediction=- blocker=turn_retry_exhausted side=left ack_side=left pose=- strong_pose=0 tries=3
+2026-12-11 17:31:27,396 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=8833 age_ms=71 prediction=- blocker=turn_retry_cooldown side=left ack_side=left pose=- strong_pose=0 tries=0
+2026-12-11 17:31:28,149 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=8877 age_ms=89 prediction=- blocker=turn_retry_cooldown side=left ack_side=left pose=- strong_pose=0 tries=0
+2026-12-11 17:31:28,316 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=8887 age_ms=89 prediction=- blocker=turn_queued side=left ack_side=left pose=- strong_pose=0 tries=0 requested_hold_ms=176
+2026-12-11 17:31:28,408 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=8895 age_ms=46 prediction=- blocker=turn_frame_after_ack side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:31:28,496 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=8899 age_ms=76 prediction=- blocker=turn_holding side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:31:28,585 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=667 death_count=NA death_overlap=NA target_xy=489.5,472.0 live_count=1 player=confirmed estimated=0 frame=8905 age_ms=62 prediction=-
+2026-12-11 17:31:28,899 - INFO - [打怪诊断] 单体出手等待 live_count=NA player=estimated estimated=1 frame=8923 age_ms=65 prediction=world blocker=role_unconfirmed estimate_reason=world_prediction world_blocker=- stationary_blocker=movement_input directional_observation=0 released_turn=incomplete
+2026-12-11 17:31:29,672 - INFO - [打怪诊断] 单体出手等待 live_count=NA player=lost estimated=0 frame=8970 age_ms=62 prediction=- blocker=role_unconfirmed estimate_reason=short_window_expired world_blocker=world_projection_drift stationary_blocker=stationary_lease_unavailable directional_observation=0 released_turn=-
+2026-12-11 17:31:30,462 - INFO - [打怪诊断] 单体出手等待 live_count=NA player=lost estimated=0 frame=9019 age_ms=28 prediction=- blocker=role_unconfirmed estimate_reason=short_window_expired world_blocker=- stationary_blocker=stationary_lease_unavailable directional_observation=0 released_turn=-
+2026-12-11 17:31:30,635 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=9026 age_ms=88 prediction=- blocker=target_outside_box nearby_count=0
+2026-12-11 17:31:32,169 - INFO - 👁️ 智能打怪：怪进入红框 ×2（目标在 right），准备攻击（本轮按 1 次）
+2026-12-11 17:31:32,187 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=9118 age_ms=113 prediction=- blocker=turn_queued side=right ack_side=left pose=- strong_pose=0 tries=0 requested_hold_ms=176
+2026-12-11 17:31:32,282 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=9125 age_ms=84 prediction=- blocker=turn_frame_after_ack side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:31:32,374 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=9130 age_ms=93 prediction=- blocker=turn_holding side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:31:32,466 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=617 death_count=NA death_overlap=NA target_xy=783.5,550.0 live_count=2 player=confirmed estimated=0 frame=9136 age_ms=88 prediction=-
+2026-12-11 17:31:32,557 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=9144 age_ms=46 prediction=- blocker=round_cooldown remaining_ms=538
+2026-12-11 17:31:33,106 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=580 death_count=NA death_overlap=NA target_xy=813.0,550.0 live_count=1 player=confirmed estimated=0 frame=9174 age_ms=87 prediction=-
+2026-12-11 17:31:33,363 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=9190 age_ms=78 prediction=- blocker=round_cooldown remaining_ms=314
+2026-12-11 17:31:33,749 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=556 death_count=NA death_overlap=NA target_xy=723.0,547.0 live_count=1 player=confirmed estimated=0 frame=9214 age_ms=74 prediction=-
+2026-12-11 17:31:34,133 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=9238 age_ms=57 prediction=- blocker=round_cooldown remaining_ms=181
+2026-12-11 17:31:34,379 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=9252 age_ms=66 prediction=- blocker=turn_queued side=left ack_side=right pose=- strong_pose=0 tries=0 requested_hold_ms=154
+2026-12-11 17:31:34,468 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=9257 age_ms=80 prediction=- blocker=turn_frame_after_ack side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:31:34,560 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=9264 age_ms=53 prediction=- blocker=target_outside_box nearby_count=0
+2026-12-11 17:31:36,074 - INFO - 🧗 进入爬绳(L1→L2 x=94)
+2026-12-11 17:31:41,391 - INFO - ✅ 爬到 L2（耗时 5.3s）
+2026-12-11 17:31:41,528 - INFO - 👁️ 智能打怪：怪进入红框 ×2（目标在 right），准备攻击（本轮按 1 次）
+2026-12-11 17:31:41,542 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=9682 age_ms=72 prediction=- blocker=turn_queued side=right ack_side=right pose=- strong_pose=0 tries=0 requested_hold_ms=199
+2026-12-11 17:31:41,628 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=9688 age_ms=51 prediction=- blocker=turn_frame_after_ack side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:31:41,714 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=9693 age_ms=58 prediction=- blocker=turn_holding side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:31:42,099 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=633 death_count=NA death_overlap=NA target_xy=918.0,453.0 live_count=1 player=confirmed estimated=0 frame=9715 age_ms=64 prediction=-
+2026-12-11 17:31:42,186 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=9721 age_ms=61 prediction=- blocker=round_cooldown remaining_ms=539
+2026-12-11 17:31:42,802 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=9756 age_ms=88 prediction=- blocker=target_outside_box nearby_count=1
+2026-12-11 17:31:43,333 - INFO - 🎯 新目标航点 [2] (L1): (70, 111)
+2026-12-11 17:31:43,346 - INFO - ✅ 到达航点 (91, 111)（盲打关闭，继续巡航）
+2026-12-11 17:31:43,481 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=9799 age_ms=62 prediction=- blocker=turn_queued side=right ack_side=right pose=- strong_pose=0 tries=0 requested_hold_ms=133
+2026-12-11 17:31:43,567 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=9805 age_ms=45 prediction=- blocker=turn_frame_after_ack side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:31:43,661 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=541 death_count=NA death_overlap=NA target_xy=985.0,413.5 live_count=1 player=confirmed estimated=0 frame=9809 age_ms=71 prediction=-
+2026-12-11 17:31:43,747 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=9814 age_ms=74 prediction=- blocker=round_cooldown remaining_ms=447
+2026-12-11 17:31:44,197 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=9841 age_ms=75 prediction=- blocker=target_outside_box nearby_count=3
+2026-12-11 17:31:44,361 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=9851 age_ms=71 prediction=- blocker=turn_queued side=left ack_side=right pose=- strong_pose=0 tries=0 requested_hold_ms=181
+2026-12-11 17:31:44,453 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=9858 age_ms=44 prediction=- blocker=turn_frame_after_ack side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:31:44,538 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=9862 age_ms=67 prediction=- blocker=turn_holding side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:31:44,629 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=615 death_count=NA death_overlap=NA target_xy=453.0,456.5 live_count=1 player=confirmed estimated=0 frame=9868 age_ms=60 prediction=-
+2026-12-11 17:31:44,718 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=9873 age_ms=65 prediction=- blocker=round_cooldown remaining_ms=522
+2026-12-11 17:31:45,258 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=600 death_count=NA death_overlap=NA target_xy=535.0,457.5 live_count=1 player=confirmed estimated=0 frame=9905 age_ms=58 prediction=-
+2026-12-11 17:31:45,508 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=9920 age_ms=60 prediction=- blocker=round_cooldown remaining_ms=350
+2026-12-11 17:31:45,902 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=620 death_count=NA death_overlap=NA target_xy=564.0,451.5 live_count=1 player=confirmed estimated=0 frame=9942 age_ms=94 prediction=-
+2026-12-11 17:31:46,289 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=9966 age_ms=78 prediction=- blocker=round_cooldown remaining_ms=245
+2026-12-11 17:31:46,527 - INFO - [打怪诊断] 单体出手等待 live_count=NA player=estimated estimated=1 frame=9982 age_ms=51 prediction=world blocker=role_unconfirmed estimate_reason=world_prediction world_blocker=- stationary_blocker=stationary_lease_unavailable directional_observation=1 released_turn=-
+2026-12-11 17:31:46,695 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=9990 age_ms=91 prediction=- blocker=turn_queued side=right ack_side=left pose=- strong_pose=0 tries=0 requested_hold_ms=125
+2026-12-11 17:31:46,862 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=10001 age_ms=71 prediction=- blocker=turn_repeat_guard side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:31:47,097 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=10014 age_ms=87 prediction=- blocker=turn_frame_after_ack side=right ack_side=right pose=- strong_pose=0 tries=2
+2026-12-11 17:31:47,191 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=10022 age_ms=49 prediction=- blocker=turn_holding side=right ack_side=right pose=- strong_pose=0 tries=2
+2026-12-11 17:31:47,280 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=640 death_count=NA death_overlap=NA target_xy=733.0,468.5 live_count=1 player=confirmed estimated=0 frame=10026 age_ms=73 prediction=-
+2026-12-11 17:31:47,367 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=10030 age_ms=93 prediction=- blocker=round_cooldown remaining_ms=546
+2026-12-11 17:31:47,975 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=577 death_count=NA death_overlap=NA target_xy=825.0,471.0 live_count=1 player=confirmed estimated=0 frame=10069 age_ms=46 prediction=-
+2026-12-11 17:31:48,137 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=10076 age_ms=95 prediction=- blocker=round_cooldown remaining_ms=405
+2026-12-11 17:31:48,592 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=574 death_count=NA death_overlap=NA target_xy=739.0,466.0 live_count=1 player=confirmed estimated=0 frame=10104 age_ms=85 prediction=-
+2026-12-11 17:31:48,908 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=10125 age_ms=52 prediction=- blocker=round_cooldown remaining_ms=261
+2026-12-11 17:31:49,235 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=540 death_count=NA death_overlap=NA target_xy=785.5,467.5 live_count=1 player=confirmed estimated=0 frame=10144 age_ms=54 prediction=-
+2026-12-11 17:31:49,697 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=10170 age_ms=90 prediction=- blocker=round_cooldown remaining_ms=87
+2026-12-11 17:31:49,784 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=677 death_count=NA death_overlap=NA target_xy=758.0,463.5 live_count=1 player=confirmed estimated=0 frame=10175 age_ms=93 prediction=-
+2026-12-11 17:31:50,473 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=662 death_count=NA death_overlap=NA target_xy=711.5,468.0 live_count=1 player=confirmed estimated=0 frame=10218 age_ms=59 prediction=-
+2026-12-11 17:31:50,559 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=10223 age_ms=70 prediction=- blocker=round_cooldown remaining_ms=568
+2026-12-11 17:31:51,106 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=10256 age_ms=59 prediction=- blocker=turn_queued side=left ack_side=right pose=- strong_pose=0 tries=0 requested_hold_ms=172
+2026-12-11 17:31:51,195 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=10260 age_ms=92 prediction=- blocker=turn_frame_after_ack side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:31:51,280 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=10268 age_ms=43 prediction=- blocker=turn_holding side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:31:51,370 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=639 death_count=NA death_overlap=NA target_xy=405.5,493.5 live_count=1 player=confirmed estimated=0 frame=10272 age_ms=61 prediction=-
+2026-12-11 17:31:51,466 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=10278 age_ms=65 prediction=- blocker=round_cooldown remaining_ms=546
+2026-12-11 17:31:52,075 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=518 death_count=NA death_overlap=NA target_xy=386.0,491.0 live_count=1 player=confirmed estimated=0 frame=10314 age_ms=70 prediction=-
+2026-12-11 17:31:52,234 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=10324 age_ms=59 prediction=- blocker=round_cooldown remaining_ms=362
+2026-12-11 17:31:52,627 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=601 death_count=NA death_overlap=NA target_xy=530.5,472.0 live_count=2 player=confirmed estimated=0 frame=10346 age_ms=77 prediction=-
+2026-12-11 17:31:53,020 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=10371 age_ms=53 prediction=- blocker=round_cooldown remaining_ms=195
+2026-12-11 17:31:53,270 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=561 death_count=NA death_overlap=NA target_xy=469.5,471.0 live_count=1 player=confirmed estimated=0 frame=10384 age_ms=85 prediction=-
+2026-12-11 17:31:53,811 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=10419 age_ms=51 prediction=- blocker=round_cooldown remaining_ms=14
+2026-12-11 17:31:53,903 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=10423 age_ms=77 prediction=- blocker=target_outside_box nearby_count=0
+2026-12-11 17:31:53,997 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=631 death_count=NA death_overlap=NA target_xy=573.0,451.0 live_count=1 player=confirmed estimated=0 frame=10430 age_ms=55 prediction=-
+2026-12-11 17:31:54,613 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=10467 age_ms=47 prediction=- blocker=round_cooldown remaining_ms=22
+2026-12-11 17:31:54,698 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=565 death_count=NA death_overlap=NA target_xy=666.5,468.0 live_count=1 player=confirmed estimated=0 frame=10471 age_ms=80 prediction=-
+2026-12-11 17:31:55,316 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=594 death_count=NA death_overlap=NA target_xy=640.5,471.0 live_count=1 player=confirmed estimated=0 frame=10510 age_ms=39 prediction=-
+2026-12-11 17:31:55,405 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=10514 age_ms=66 prediction=- blocker=round_cooldown remaining_ms=500
+2026-12-11 17:31:55,931 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=10546 age_ms=61 prediction=- blocker=target_outside_box nearby_count=0
+2026-12-11 17:31:56,242 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=631 death_count=NA death_overlap=NA target_xy=679.5,461.0 live_count=1 player=confirmed estimated=0 frame=10565 age_ms=47 prediction=-
+2026-12-11 17:31:56,481 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=10577 age_ms=86 prediction=- blocker=round_cooldown remaining_ms=397
+2026-12-11 17:31:56,874 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=567 death_count=NA death_overlap=NA target_xy=717.5,475.5 live_count=1 player=confirmed estimated=0 frame=10601 age_ms=80 prediction=-
+2026-12-11 17:31:57,256 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=10624 age_ms=86 prediction=- blocker=round_cooldown remaining_ms=192
+2026-12-11 17:31:57,506 - INFO - [打怪诊断] 单体出手等待 live_count=NA player=estimated estimated=1 frame=10641 age_ms=43 prediction=world blocker=role_unconfirmed estimate_reason=world_prediction world_blocker=- stationary_blocker=stationary_lease_unavailable directional_observation=1 released_turn=-
+2026-12-11 17:31:57,818 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=10659 age_ms=58 prediction=- blocker=target_outside_box nearby_count=0
+2026-12-11 17:31:59,218 - INFO - 🎯 新目标航点 [0] (L0): (38, 133)
+2026-12-11 17:31:59,233 - INFO - ✅ 到达航点 (70, 111)（盲打关闭，继续巡航）
+2026-12-11 17:32:00,360 - INFO - 👁️ 智能打怪：怪进入红框 ×1（目标在 right），准备攻击（本轮按 1 次）
+2026-12-11 17:32:00,375 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=10811 age_ms=88 prediction=- blocker=turn_queued side=right ack_side=left pose=- strong_pose=0 tries=0 requested_hold_ms=153
+2026-12-11 17:32:00,465 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=10816 age_ms=92 prediction=- blocker=turn_frame_after_ack side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:32:00,555 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=521 death_count=NA death_overlap=NA target_xy=666.5,531.5 live_count=1 player=confirmed estimated=0 frame=10821 age_ms=97 prediction=-
+2026-12-11 17:32:00,641 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=10827 age_ms=87 prediction=- blocker=round_cooldown remaining_ms=443
+2026-12-11 17:32:01,101 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=10857 age_ms=48 prediction=- blocker=target_outside_box nearby_count=0
+2026-12-11 17:32:01,199 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=530 death_count=NA death_overlap=NA target_xy=734.5,527.0 live_count=1 player=confirmed estimated=0 frame=10861 age_ms=75 prediction=-
+2026-12-11 17:32:01,441 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=10875 age_ms=79 prediction=- blocker=round_cooldown remaining_ms=296
+2026-12-11 17:32:01,769 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=657 death_count=NA death_overlap=NA target_xy=788.0,513.5 live_count=1 player=confirmed estimated=0 frame=10895 age_ms=72 prediction=-
+2026-12-11 17:32:02,221 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=10923 age_ms=65 prediction=- blocker=round_cooldown remaining_ms=204
+2026-12-11 17:32:02,472 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=549 death_count=NA death_overlap=NA target_xy=734.0,528.5 live_count=1 player=confirmed estimated=0 frame=10937 age_ms=75 prediction=-
+2026-12-11 17:32:03,013 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=10968 age_ms=100 prediction=- blocker=round_cooldown remaining_ms=17
+2026-12-11 17:32:03,100 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=10976 age_ms=62 prediction=- blocker=target_outside_box nearby_count=0
+2026-12-11 17:32:05,073 - INFO - 🎮 跳下平台：先按住下 0.3 秒 -> 按跳 -> 保持到 0.5 秒松开
+2026-12-11 17:32:05,929 - INFO - ⬇️ 下跳：检测到下落 11 像素，暂停按键等落地
+2026-12-11 17:32:06,353 - INFO - ✅ 下跳成功：黄点 Y 与目标巡航点相差 1 像素，停止按键交回巡航
+2026-12-11 17:32:06,488 - INFO - 🎯 新目标航点 [1] (L0): (120, 133)
+2026-12-11 17:32:06,502 - INFO - ✅ 到达航点 (38, 133)（盲打关闭，继续巡航）
+2026-12-11 17:32:06,776 - INFO - 👁️ 智能打怪：怪进入红框 ×1（目标在 left），准备攻击（本轮按 1 次）
+2026-12-11 17:32:06,789 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=11195 age_ms=101 prediction=- blocker=turn_queued side=left ack_side=right pose=- strong_pose=0 tries=0 requested_hold_ms=150
+2026-12-11 17:32:06,892 - INFO - [打怪诊断] 单体出手等待 live_count=NA player=estimated estimated=1 frame=11205 age_ms=32 prediction=world blocker=role_unconfirmed estimate_reason=world_prediction world_blocker=- stationary_blocker=movement_input directional_observation=0 released_turn=incomplete
+2026-12-11 17:32:07,585 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=11245 age_ms=64 prediction=- blocker=turn_repeat_guard side=left ack_side=right pose=- strong_pose=0 tries=0
+2026-12-11 17:32:07,748 - INFO - [打怪诊断] 单体出手等待 live_count=NA player=estimated estimated=1 frame=11254 age_ms=79 prediction=world blocker=role_unconfirmed estimate_reason=world_prediction world_blocker=- stationary_blocker=stationary_lease_unavailable directional_observation=1 released_turn=-
+2026-12-11 17:32:07,847 - INFO - [打怪诊断] 单体出手等待 live_count=3 player=confirmed estimated=0 frame=11260 age_ms=69 prediction=- blocker=turn_queued side=left ack_side=right pose=- strong_pose=0 tries=0 requested_hold_ms=127
+2026-12-11 17:32:07,937 - INFO - [打怪诊断] 单体出手等待 live_count=3 player=confirmed estimated=0 frame=11265 age_ms=75 prediction=- blocker=turn_frame_after_ack side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:32:08,039 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=536 death_count=NA death_overlap=NA target_xy=510.0,556.0 live_count=3 player=confirmed estimated=0 frame=11272 age_ms=62 prediction=-
+2026-12-11 17:32:08,127 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=11277 age_ms=75 prediction=- blocker=round_cooldown remaining_ms=442
+2026-12-11 17:32:08,585 - INFO - [打怪诊断] 单体出手等待 live_count=3 player=confirmed estimated=0 frame=11306 age_ms=49 prediction=- blocker=turn_queued side=right ack_side=left pose=- strong_pose=0 tries=0 requested_hold_ms=148
+2026-12-11 17:32:08,745 - INFO - [打怪诊断] 单体出手等待 live_count=3 player=confirmed estimated=0 frame=11315 age_ms=57 prediction=- blocker=turn_holding side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:32:08,840 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=503 death_count=NA death_overlap=NA target_xy=649.5,552.0 live_count=3 player=confirmed estimated=0 frame=11320 age_ms=65 prediction=-
+2026-12-11 17:32:08,931 - INFO - [打怪诊断] 单体出手等待 live_count=3 player=confirmed estimated=0 frame=11325 age_ms=71 prediction=- blocker=round_cooldown remaining_ms=424
+2026-12-11 17:32:09,395 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=11353 age_ms=70 prediction=- blocker=turn_queued side=left ack_side=right pose=- strong_pose=0 tries=0 requested_hold_ms=175
+2026-12-11 17:32:09,565 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=11363 age_ms=77 prediction=- blocker=turn_frame_after_ack side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:32:09,654 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=11368 age_ms=81 prediction=- blocker=turn_holding side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:32:09,748 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=473 death_count=NA death_overlap=NA target_xy=731.5,534.0 live_count=2 player=confirmed estimated=0 frame=11375 age_ms=57 prediction=-
+2026-12-11 17:32:09,837 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=11380 age_ms=67 prediction=- blocker=round_cooldown remaining_ms=395
+2026-12-11 17:32:10,254 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=541 death_count=NA death_overlap=NA target_xy=706.5,550.0 live_count=2 player=confirmed estimated=0 frame=11404 age_ms=71 prediction=-
+2026-12-11 17:32:10,649 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=11428 age_ms=63 prediction=- blocker=round_cooldown remaining_ms=151
+2026-12-11 17:32:10,811 - INFO - [打怪诊断] 单体出手等待 live_count=4 player=confirmed estimated=0 frame=11437 age_ms=88 prediction=- blocker=turn_queued side=left ack_side=right pose=- strong_pose=0 tries=0 requested_hold_ms=186
+2026-12-11 17:32:10,900 - INFO - [打怪诊断] 单体出手等待 live_count=3 player=confirmed estimated=0 frame=11443 age_ms=80 prediction=- blocker=turn_frame_after_ack side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:32:11,065 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=634 death_count=NA death_overlap=NA target_xy=507.0,547.5 live_count=2 player=confirmed estimated=0 frame=11453 age_ms=78 prediction=-
+2026-12-11 17:32:11,381 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=551 death_count=NA death_overlap=NA target_xy=720.0,549.0 live_count=1 player=confirmed estimated=0 frame=11471 age_ms=76 prediction=-
+2026-12-11 17:32:11,470 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=11478 age_ms=62 prediction=- blocker=round_cooldown remaining_ms=458
+2026-12-11 17:32:11,992 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=612 death_count=NA death_overlap=NA target_xy=720.0,549.5 live_count=1 player=confirmed estimated=0 frame=11509 age_ms=70 prediction=-
+2026-12-11 17:32:12,229 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=11524 age_ms=55 prediction=- blocker=round_cooldown remaining_ms=362
+2026-12-11 17:32:12,620 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=581 death_count=NA death_overlap=NA target_xy=717.0,548.5 live_count=2 player=confirmed estimated=0 frame=11547 age_ms=67 prediction=-
+2026-12-11 17:32:13,003 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=11568 age_ms=96 prediction=- blocker=round_cooldown remaining_ms=206
+2026-12-11 17:32:13,244 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=595 death_count=NA death_overlap=NA target_xy=732.0,549.0 live_count=2 player=confirmed estimated=0 frame=11583 age_ms=87 prediction=-
+2026-12-11 17:32:13,778 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=11616 age_ms=70 prediction=- blocker=round_cooldown remaining_ms=64
+2026-12-11 17:32:13,865 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=596 death_count=NA death_overlap=NA target_xy=732.5,549.0 live_count=2 player=confirmed estimated=0 frame=11620 age_ms=96 prediction=-
+2026-12-11 17:32:14,474 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=11658 age_ms=63 prediction=- blocker=target_outside_box nearby_count=3
+2026-12-11 17:32:14,871 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=553 death_count=NA death_overlap=NA target_xy=738.5,527.0 live_count=1 player=confirmed estimated=0 frame=11681 age_ms=68 prediction=-
+2026-12-11 17:32:14,960 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=11687 age_ms=74 prediction=- blocker=round_cooldown remaining_ms=459
+2026-12-11 17:32:15,422 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=635 death_count=NA death_overlap=NA target_xy=752.5,548.0 live_count=1 player=confirmed estimated=0 frame=11714 age_ms=80 prediction=-
+2026-12-11 17:32:15,730 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=11734 age_ms=58 prediction=- blocker=round_cooldown remaining_ms=323
+2026-12-11 17:32:16,121 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=11757 age_ms=63 prediction=- blocker=target_outside_box nearby_count=3
+2026-12-11 17:32:16,778 - INFO - 👁️ 智能打怪：怪进入红框 ×1（目标在 left），准备攻击（本轮按 1 次）
+2026-12-11 17:32:16,793 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=11795 age_ms=105 prediction=- blocker=turn_queued side=left ack_side=right pose=- strong_pose=0 tries=0 requested_hold_ms=189
+2026-12-11 17:32:16,959 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=11807 age_ms=72 prediction=- blocker=turn_frame_after_ack side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:32:17,045 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=11813 age_ms=64 prediction=- blocker=turn_holding side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:32:17,132 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=621 death_count=NA death_overlap=NA target_xy=1049.5,548.5 live_count=1 player=confirmed estimated=0 frame=11817 age_ms=74 prediction=-
+2026-12-11 17:32:17,220 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=11824 age_ms=51 prediction=- blocker=round_cooldown remaining_ms=528
+2026-12-11 17:32:17,760 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=517 death_count=NA death_overlap=NA target_xy=974.5,549.0 live_count=1 player=confirmed estimated=0 frame=11855 age_ms=76 prediction=-
+2026-12-11 17:32:18,010 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=11870 age_ms=64 prediction=- blocker=round_cooldown remaining_ms=282
+2026-12-11 17:32:18,327 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=567 death_count=NA death_overlap=NA target_xy=965.5,543.5 live_count=1 player=confirmed estimated=0 frame=11890 age_ms=54 prediction=-
+2026-12-11 17:32:18,796 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=11915 age_ms=98 prediction=- blocker=round_cooldown remaining_ms=114
+2026-12-11 17:32:18,966 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=569 death_count=NA death_overlap=NA target_xy=930.0,547.5 live_count=1 player=confirmed estimated=0 frame=11926 age_ms=93 prediction=-
+2026-12-11 17:32:19,576 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=11963 age_ms=84 prediction=- blocker=target_outside_box nearby_count=5
+2026-12-11 17:32:20,906 - INFO - 👁️ 智能打怪：怪进入红框 ×2（目标在 right），准备攻击（本轮按 1 次）
+2026-12-11 17:32:20,919 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=583 death_count=NA death_overlap=NA target_xy=990.5,547.5 live_count=2 player=confirmed estimated=0 frame=12044 age_ms=83 prediction=-
+2026-12-11 17:32:21,010 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=12050 age_ms=69 prediction=- blocker=round_cooldown remaining_ms=474
+2026-12-11 17:32:21,543 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 evidence=directional_world_estimate evidence_frame=12083 evidence_age_ms=51 round_gate_ms=843 death_count=0 death_overlap=0 target_xy=958.0,547.5 live_count=1 player=estimated estimated=1 frame=12083 age_ms=51 prediction=world
+2026-12-11 17:32:21,778 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=12095 age_ms=92 prediction=- blocker=round_cooldown remaining_ms=593
+2026-12-11 17:32:22,394 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=570 death_count=NA death_overlap=NA target_xy=794.5,547.5 live_count=1 player=confirmed estimated=0 frame=12134 age_ms=55 prediction=-
+2026-12-11 17:32:22,554 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=12142 age_ms=84 prediction=- blocker=round_cooldown remaining_ms=413
+2026-12-11 17:32:23,030 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=554 death_count=NA death_overlap=NA target_xy=746.5,557.5 live_count=1 player=confirmed estimated=0 frame=12169 age_ms=105 prediction=-
+2026-12-11 17:32:23,343 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=12190 age_ms=60 prediction=- blocker=round_cooldown remaining_ms=241
+2026-12-11 17:32:23,586 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=597 death_count=NA death_overlap=NA target_xy=748.0,559.0 live_count=1 player=confirmed estimated=0 frame=12204 age_ms=72 prediction=-
+2026-12-11 17:32:24,113 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=12236 age_ms=76 prediction=- blocker=round_cooldown remaining_ms=66
+2026-12-11 17:32:24,202 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=633 death_count=NA death_overlap=NA target_xy=988.5,553.0 live_count=1 player=confirmed estimated=0 frame=12242 age_ms=64 prediction=-
+2026-12-11 17:32:24,888 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=606 death_count=NA death_overlap=NA target_xy=786.0,553.5 live_count=2 player=confirmed estimated=0 frame=12282 age_ms=75 prediction=-
+2026-12-11 17:32:24,976 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=12288 age_ms=75 prediction=- blocker=round_cooldown remaining_ms=513
+2026-12-11 17:32:25,517 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=629 death_count=NA death_overlap=NA target_xy=826.0,548.0 live_count=1 player=confirmed estimated=0 frame=12321 age_ms=68 prediction=-
+2026-12-11 17:32:25,758 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=12336 age_ms=55 prediction=- blocker=round_cooldown remaining_ms=379
+2026-12-11 17:32:26,219 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=594 death_count=NA death_overlap=NA target_xy=881.0,541.5 live_count=1 player=confirmed estimated=0 frame=12362 age_ms=78 prediction=-
+2026-12-11 17:32:26,531 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=12382 age_ms=62 prediction=- blocker=round_cooldown remaining_ms=281
+2026-12-11 17:32:26,856 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=561 death_count=NA death_overlap=NA target_xy=821.0,554.0 live_count=1 player=confirmed estimated=0 frame=12401 age_ms=70 prediction=-
+2026-12-11 17:32:27,325 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=12429 age_ms=62 prediction=- blocker=round_cooldown remaining_ms=108
+2026-12-11 17:32:27,486 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=584 death_count=NA death_overlap=NA target_xy=806.5,542.5 live_count=1 player=confirmed estimated=0 frame=12440 age_ms=47 prediction=-
+2026-12-11 17:32:28,094 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=585 death_count=NA death_overlap=NA target_xy=770.0,552.5 live_count=1 player=confirmed estimated=0 frame=12474 age_ms=92 prediction=-
+2026-12-11 17:32:28,187 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=12479 age_ms=93 prediction=- blocker=round_cooldown remaining_ms=491
+2026-12-11 17:32:28,731 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=566 death_count=NA death_overlap=NA target_xy=750.0,541.0 live_count=4 player=confirmed estimated=0 frame=12513 age_ms=78 prediction=-
+2026-12-11 17:32:28,970 - INFO - [打怪诊断] 单体出手等待 live_count=3 player=confirmed estimated=0 frame=12526 age_ms=94 prediction=- blocker=round_cooldown remaining_ms=332
+2026-12-11 17:32:29,365 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=558 death_count=NA death_overlap=NA target_xy=895.5,554.0 live_count=1 player=confirmed estimated=0 frame=12550 age_ms=91 prediction=-
+2026-12-11 17:32:29,743 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=12573 age_ms=90 prediction=- blocker=round_cooldown remaining_ms=167
+2026-12-11 17:32:29,837 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=12580 age_ms=63 prediction=- blocker=turn_queued side=left ack_side=right pose=- strong_pose=0 tries=0 requested_hold_ms=118
+2026-12-11 17:32:29,995 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=12589 age_ms=75 prediction=- blocker=turn_frame_after_ack side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:32:30,157 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=518 death_count=NA death_overlap=NA target_xy=867.0,543.5 live_count=2 player=confirmed estimated=0 frame=12598 age_ms=90 prediction=-
+2026-12-11 17:32:30,546 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=12621 age_ms=93 prediction=- blocker=round_cooldown remaining_ms=127
+2026-12-11 17:32:30,706 - INFO - ✨ 加Buff: t（每个停留1秒，共暂停1秒）
+2026-12-11 17:32:31,746 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=12695 age_ms=61 prediction=- blocker=turn_queued side=left ack_side=right pose=- strong_pose=0 tries=0 requested_hold_ms=157
+2026-12-11 17:32:31,836 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=12699 age_ms=78 prediction=- blocker=turn_frame_after_ack side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:32:31,928 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=12705 age_ms=76 prediction=- blocker=turn_holding side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:32:32,015 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=548 death_count=NA death_overlap=NA target_xy=657.5,554.0 live_count=2 player=confirmed estimated=0 frame=12710 age_ms=81 prediction=-
+2026-12-11 17:32:32,105 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=12715 age_ms=85 prediction=- blocker=round_cooldown remaining_ms=454
+2026-12-11 17:32:32,636 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=538 death_count=NA death_overlap=NA target_xy=583.5,553.5 live_count=1 player=confirmed estimated=0 frame=12748 age_ms=65 prediction=-
+2026-12-11 17:32:32,881 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=12762 age_ms=64 prediction=- blocker=round_cooldown remaining_ms=303
+2026-12-11 17:32:33,208 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=583 death_count=NA death_overlap=NA target_xy=502.5,553.0 live_count=1 player=confirmed estimated=0 frame=12781 age_ms=78 prediction=-
+2026-12-11 17:32:33,663 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=12810 age_ms=49 prediction=- blocker=round_cooldown remaining_ms=130
+2026-12-11 17:32:33,828 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=534 death_count=NA death_overlap=NA target_xy=428.5,542.0 live_count=1 player=confirmed estimated=0 frame=12819 age_ms=70 prediction=-
+2026-12-11 17:32:34,371 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=505 death_count=NA death_overlap=NA target_xy=443.0,545.0 live_count=1 player=confirmed estimated=0 frame=12850 age_ms=102 prediction=-
+2026-12-11 17:32:34,460 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=12857 age_ms=74 prediction=- blocker=round_cooldown remaining_ms=427
+2026-12-11 17:32:34,932 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=12886 age_ms=67 prediction=- blocker=target_outside_box nearby_count=1
+2026-12-11 17:32:35,019 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=517 death_count=NA death_overlap=NA target_xy=426.5,547.0 live_count=1 player=confirmed estimated=0 frame=12891 age_ms=68 prediction=-
+2026-12-11 17:32:35,255 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=12904 age_ms=86 prediction=- blocker=round_cooldown remaining_ms=282
+2026-12-11 17:32:35,564 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=522 death_count=NA death_overlap=NA target_xy=508.5,548.5 live_count=1 player=confirmed estimated=0 frame=12923 age_ms=79 prediction=-
+2026-12-11 17:32:36,031 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=12951 age_ms=68 prediction=- blocker=round_cooldown remaining_ms=69
+2026-12-11 17:32:36,117 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=12957 age_ms=70 prediction=- blocker=target_outside_box nearby_count=1
+2026-12-11 17:32:36,358 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=671 death_count=NA death_overlap=NA target_xy=438.0,568.5 live_count=1 player=confirmed estimated=0 frame=12970 age_ms=91 prediction=-
+2026-12-11 17:32:36,829 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=13000 age_ms=54 prediction=- blocker=round_cooldown remaining_ms=202
+2026-12-11 17:32:36,997 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=13010 age_ms=61 prediction=- blocker=turn_queued side=right ack_side=left pose=- strong_pose=0 tries=0 requested_hold_ms=164
+2026-12-11 17:32:37,085 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=13014 age_ms=82 prediction=- blocker=turn_frame_after_ack side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:32:37,170 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=13021 age_ms=52 prediction=- blocker=turn_holding side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:32:37,261 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=615 death_count=NA death_overlap=NA target_xy=984.5,553.0 live_count=1 player=confirmed estimated=0 frame=13025 age_ms=70 prediction=-
+2026-12-11 17:32:37,573 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=13044 age_ms=75 prediction=- blocker=round_cooldown remaining_ms=302
+2026-12-11 17:32:37,959 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=576 death_count=NA death_overlap=NA target_xy=838.0,553.5 live_count=3 player=confirmed estimated=0 frame=13067 age_ms=63 prediction=-
+2026-12-11 17:32:38,349 - INFO - [打怪诊断] 单体出手等待 live_count=3 player=confirmed estimated=0 frame=13091 age_ms=63 prediction=- blocker=round_cooldown remaining_ms=186
+2026-12-11 17:32:38,595 - INFO - [打怪诊断] 单体出手等待 live_count=3 player=confirmed estimated=0 frame=13105 age_ms=66 prediction=- blocker=turn_queued side=left ack_side=right pose=- strong_pose=0 tries=0 requested_hold_ms=151
+2026-12-11 17:32:38,681 - INFO - [打怪诊断] 单体出手等待 live_count=3 player=confirmed estimated=0 frame=13111 age_ms=64 prediction=- blocker=turn_frame_after_ack side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:32:38,769 - INFO - [打怪诊断] 单体出手等待 live_count=3 player=confirmed estimated=0 frame=13115 age_ms=83 prediction=- blocker=turn_holding side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:32:38,861 - INFO - [打怪诊断] 单体出手等待 live_count=NA player=estimated estimated=1 frame=13123 age_ms=39 prediction=world blocker=role_unconfirmed estimate_reason=world_prediction world_blocker=- stationary_blocker=movement_input directional_observation=0 released_turn=completed
+2026-12-11 17:32:39,318 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=630 death_count=NA death_overlap=NA target_xy=755.0,544.5 live_count=3 player=confirmed estimated=0 frame=13148 age_ms=79 prediction=-
+2026-12-11 17:32:39,408 - INFO - [打怪诊断] 单体出手等待 live_count=3 player=confirmed estimated=0 frame=13154 age_ms=75 prediction=- blocker=round_cooldown remaining_ms=536
+2026-12-11 17:32:39,592 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=13160 age_ms=62 prediction=- blocker=turn_queued side=right ack_side=left pose=- strong_pose=0 tries=0 requested_hold_ms=178
+2026-12-11 17:32:39,683 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=13170 age_ms=79 prediction=- blocker=turn_holding side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:32:39,843 - INFO - [打怪诊断] 单体出手等待 live_count=3 player=confirmed estimated=0 frame=13181 age_ms=56 prediction=- blocker=turn_frame_after_ack side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:32:40,004 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=510 death_count=NA death_overlap=NA target_xy=612.5,548.5 live_count=3 player=confirmed estimated=0 frame=13189 age_ms=86 prediction=-
+2026-12-11 17:32:40,322 - INFO - [打怪诊断] 单体出手等待 live_count=4 player=confirmed estimated=0 frame=13208 age_ms=75 prediction=- blocker=turn_queued side=left ack_side=right pose=- strong_pose=0 tries=0 requested_hold_ms=161
+2026-12-11 17:32:40,491 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=13219 age_ms=68 prediction=- blocker=turn_holding side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:32:40,584 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=565 death_count=NA death_overlap=NA target_xy=592.5,544.0 live_count=2 player=confirmed estimated=0 frame=13224 age_ms=74 prediction=-
+2026-12-11 17:32:40,673 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=13230 age_ms=70 prediction=- blocker=round_cooldown remaining_ms=471
+2026-12-11 17:32:41,127 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=13259 age_ms=42 prediction=- blocker=turn_queued side=right ack_side=left pose=- strong_pose=0 tries=0 requested_hold_ms=114
+2026-12-11 17:32:41,215 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=13263 age_ms=65 prediction=- blocker=turn_frame_after_ack side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:32:41,302 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=593 death_count=NA death_overlap=NA target_xy=922.5,552.5 live_count=1 player=confirmed estimated=0 frame=13269 age_ms=53 prediction=-
+2026-12-11 17:32:41,463 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=13278 age_ms=60 prediction=- blocker=round_cooldown remaining_ms=422
+2026-12-11 17:32:41,938 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=597 death_count=NA death_overlap=NA target_xy=847.5,552.0 live_count=3 player=confirmed estimated=0 frame=13305 age_ms=71 prediction=-
+2026-12-11 17:32:42,269 - INFO - [打怪诊断] 单体出手等待 live_count=3 player=confirmed estimated=0 frame=13325 age_ms=73 prediction=- blocker=round_cooldown remaining_ms=254
+2026-12-11 17:32:42,597 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=541 death_count=NA death_overlap=NA target_xy=751.5,547.0 live_count=3 player=confirmed estimated=0 frame=13345 age_ms=69 prediction=-
+2026-12-11 17:32:43,058 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=13373 age_ms=72 prediction=- blocker=round_cooldown remaining_ms=72
+2026-12-11 17:32:43,148 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=590 death_count=NA death_overlap=NA target_xy=673.5,548.5 live_count=3 player=confirmed estimated=0 frame=13378 age_ms=74 prediction=-
+2026-12-11 17:32:43,767 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=562 death_count=NA death_overlap=NA target_xy=708.5,553.0 live_count=2 player=confirmed estimated=0 frame=13413 age_ms=102 prediction=-
+2026-12-11 17:32:43,854 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=13420 age_ms=86 prediction=- blocker=round_cooldown remaining_ms=453
+2026-12-11 17:32:44,090 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=13436 age_ms=53 prediction=- blocker=turn_queued side=left ack_side=right pose=- strong_pose=0 tries=0 requested_hold_ms=144
+2026-12-11 17:32:44,178 - INFO - [打怪诊断] 单体出手等待 live_count=3 player=confirmed estimated=0 frame=13440 age_ms=76 prediction=- blocker=turn_frame_after_ack side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:32:44,265 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=13447 age_ms=49 prediction=- blocker=turn_holding side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:32:44,358 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=582 death_count=NA death_overlap=NA target_xy=554.5,550.5 live_count=2 player=confirmed estimated=0 frame=13451 age_ms=69 prediction=-
+2026-12-11 17:32:44,679 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=13469 age_ms=85 prediction=- blocker=round_cooldown remaining_ms=269
+2026-12-11 17:32:44,838 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=13480 age_ms=73 prediction=- blocker=target_outside_box nearby_count=0
+2026-12-11 17:32:45,068 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=13495 age_ms=55 prediction=- blocker=turn_queued side=left ack_side=right pose=- strong_pose=0 tries=0 requested_hold_ms=100
+2026-12-11 17:32:45,229 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=13504 age_ms=59 prediction=- blocker=turn_frame_after_ack side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:32:45,317 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=13509 age_ms=65 prediction=- blocker=turn_holding side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:32:45,405 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=622 death_count=NA death_overlap=NA target_xy=689.5,547.5 live_count=2 player=confirmed estimated=0 frame=13513 age_ms=89 prediction=-
+2026-12-11 17:32:45,497 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=13520 age_ms=62 prediction=- blocker=round_cooldown remaining_ms=528
+2026-12-11 17:32:46,035 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=599 death_count=NA death_overlap=NA target_xy=755.0,548.0 live_count=1 player=confirmed estimated=0 frame=13552 age_ms=67 prediction=-
+2026-12-11 17:32:46,198 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=13563 age_ms=48 prediction=- blocker=turn_queued side=left ack_side=right pose=- strong_pose=0 tries=0 requested_hold_ms=109
+2026-12-11 17:32:46,289 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=13567 age_ms=69 prediction=- blocker=target_outside_box nearby_count=1
+2026-12-11 17:32:46,459 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=13578 age_ms=57 prediction=- blocker=turn_frame_after_ack side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:32:46,701 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=13591 age_ms=75 prediction=- blocker=turn_holding side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:32:46,793 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=563 death_count=NA death_overlap=NA target_xy=599.0,551.0 live_count=2 player=confirmed estimated=0 frame=13597 age_ms=73 prediction=-
+2026-12-11 17:32:46,879 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=13603 age_ms=62 prediction=- blocker=round_cooldown remaining_ms=485
+2026-12-11 17:32:47,421 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=603 death_count=NA death_overlap=NA target_xy=534.0,562.0 live_count=1 player=confirmed estimated=0 frame=13635 age_ms=62 prediction=-
+2026-12-11 17:32:47,666 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=13649 age_ms=72 prediction=- blocker=round_cooldown remaining_ms=353
+2026-12-11 17:32:48,058 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=602 death_count=NA death_overlap=NA target_xy=542.5,562.5 live_count=1 player=confirmed estimated=0 frame=13673 age_ms=72 prediction=-
+2026-12-11 17:32:48,446 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=13696 age_ms=70 prediction=- blocker=round_cooldown remaining_ms=227
+2026-12-11 17:32:48,538 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=13701 age_ms=85 prediction=- blocker=turn_queued side=right ack_side=left pose=- strong_pose=0 tries=0 requested_hold_ms=172
+2026-12-11 17:32:48,631 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=13707 age_ms=78 prediction=- blocker=turn_frame_after_ack side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:32:48,726 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=13713 age_ms=70 prediction=- blocker=turn_holding side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:32:48,814 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=603 death_count=NA death_overlap=NA target_xy=763.0,548.0 live_count=3 player=confirmed estimated=0 frame=13718 age_ms=76 prediction=-
+2026-12-11 17:32:49,204 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=13742 age_ms=67 prediction=- blocker=round_cooldown remaining_ms=212
+2026-12-11 17:32:49,447 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=578 death_count=NA death_overlap=NA target_xy=772.0,554.0 live_count=2 player=confirmed estimated=0 frame=13756 age_ms=70 prediction=-
+2026-12-11 17:32:49,978 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=13788 age_ms=70 prediction=- blocker=round_cooldown remaining_ms=47
+2026-12-11 17:32:50,067 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=534 death_count=NA death_overlap=NA target_xy=653.5,551.5 live_count=1 player=confirmed estimated=0 frame=13794 age_ms=64 prediction=-
+2026-12-11 17:32:50,607 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=13826 age_ms=74 prediction=- blocker=turn_queued side=left ack_side=right pose=- strong_pose=0 tries=0 requested_hold_ms=170
+2026-12-11 17:32:50,696 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=13833 age_ms=50 prediction=- blocker=turn_frame_after_ack side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:32:50,784 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=13837 age_ms=63 prediction=- blocker=turn_holding side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:32:50,876 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=560 death_count=NA death_overlap=NA target_xy=465.5,546.5 live_count=1 player=confirmed estimated=0 frame=13841 age_ms=92 prediction=-
+2026-12-11 17:32:50,966 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=13848 age_ms=63 prediction=- blocker=round_cooldown remaining_ms=467
+2026-12-11 17:32:51,503 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=588 death_count=NA death_overlap=NA target_xy=556.0,549.5 live_count=1 player=confirmed estimated=0 frame=13879 age_ms=76 prediction=-
+2026-12-11 17:32:51,735 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=13893 age_ms=80 prediction=- blocker=round_cooldown remaining_ms=354
+2026-12-11 17:32:52,126 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=563 death_count=NA death_overlap=NA target_xy=592.0,551.0 live_count=1 player=confirmed estimated=0 frame=13918 age_ms=50 prediction=-
+2026-12-11 17:32:52,515 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=13940 age_ms=76 prediction=- blocker=round_cooldown remaining_ms=173
+2026-12-11 17:32:52,754 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=662 death_count=NA death_overlap=NA target_xy=596.5,547.0 live_count=1 player=confirmed estimated=0 frame=13955 age_ms=70 prediction=-
+2026-12-11 17:32:53,277 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=13986 age_ms=78 prediction=- blocker=round_cooldown remaining_ms=131
+2026-12-11 17:32:53,442 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=593 death_count=NA death_overlap=NA target_xy=595.0,547.5 live_count=1 player=confirmed estimated=0 frame=13997 age_ms=54 prediction=-
+2026-12-11 17:32:54,041 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=14032 age_ms=78 prediction=- blocker=target_outside_box nearby_count=1
+2026-12-11 17:32:54,846 - INFO - 👁️ 智能打怪：怪进入红框 ×1（目标在 left），准备攻击（本轮按 1 次）
+2026-12-11 17:32:54,863 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=14081 age_ms=78 prediction=- blocker=turn_queued side=left ack_side=right pose=- strong_pose=0 tries=0 requested_hold_ms=129
+2026-12-11 17:32:54,950 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=14087 age_ms=68 prediction=- blocker=turn_frame_after_ack side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:32:55,039 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=14093 age_ms=50 prediction=- blocker=turn_holding side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:32:55,128 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=583 death_count=NA death_overlap=NA target_xy=653.5,554.0 live_count=2 player=confirmed estimated=0 frame=14097 age_ms=78 prediction=-
+2026-12-11 17:32:55,678 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=617 death_count=NA death_overlap=NA target_xy=682.0,546.0 live_count=2 player=confirmed estimated=0 frame=14130 age_ms=61 prediction=-
+2026-12-11 17:32:55,765 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=14136 age_ms=60 prediction=- blocker=round_cooldown remaining_ms=508
+2026-12-11 17:32:55,858 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=14142 age_ms=59 prediction=- blocker=turn_queued side=right ack_side=left pose=- strong_pose=0 tries=0 requested_hold_ms=136
+2026-12-11 17:32:55,945 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=14146 age_ms=75 prediction=- blocker=turn_frame_after_ack side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:32:56,031 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=510 death_count=NA death_overlap=NA target_xy=951.0,548.5 live_count=1 player=confirmed estimated=0 frame=14153 age_ms=46 prediction=-
+2026-12-11 17:32:56,560 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=523 death_count=NA death_overlap=NA target_xy=870.0,547.5 live_count=1 player=confirmed estimated=0 frame=14183 age_ms=72 prediction=-
+2026-12-11 17:32:56,649 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=14189 age_ms=60 prediction=- blocker=round_cooldown remaining_ms=445
+2026-12-11 17:32:57,111 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=617 death_count=NA death_overlap=NA target_xy=820.0,546.0 live_count=1 player=confirmed estimated=0 frame=14216 age_ms=67 prediction=-
+2026-12-11 17:32:57,427 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=14236 age_ms=45 prediction=- blocker=round_cooldown remaining_ms=288
+2026-12-11 17:32:57,741 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=639 death_count=NA death_overlap=NA target_xy=800.5,548.0 live_count=1 player=confirmed estimated=0 frame=14252 age_ms=106 prediction=-
+2026-12-11 17:32:58,047 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=14271 age_ms=96 prediction=- blocker=turn_queued side=left ack_side=right pose=- strong_pose=0 tries=0 requested_hold_ms=145
+2026-12-11 17:32:58,212 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=14282 age_ms=76 prediction=- blocker=turn_frame_after_ack side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:32:58,302 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=14287 age_ms=87 prediction=- blocker=target_outside_box nearby_count=2
+2026-12-11 17:32:59,734 - INFO - 👁️ 智能打怪：怪进入红框 ×1（目标在 right），准备攻击（本轮按 1 次）
+2026-12-11 17:32:59,753 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=628 death_count=NA death_overlap=NA target_xy=1096.5,550.5 live_count=1 player=confirmed estimated=0 frame=14373 age_ms=102 prediction=-
+2026-12-11 17:32:59,842 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=14380 age_ms=71 prediction=- blocker=round_cooldown remaining_ms=503
+2026-12-11 17:33:00,366 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=590 death_count=NA death_overlap=NA target_xy=992.5,548.5 live_count=1 player=confirmed estimated=0 frame=14412 age_ms=69 prediction=-
+2026-12-11 17:33:00,610 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=14427 age_ms=60 prediction=- blocker=round_cooldown remaining_ms=340
+2026-12-11 17:33:00,995 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=663 death_count=NA death_overlap=NA target_xy=909.5,544.5 live_count=1 player=confirmed estimated=0 frame=14450 age_ms=56 prediction=-
+2026-12-11 17:33:01,382 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=14472 age_ms=72 prediction=- blocker=round_cooldown remaining_ms=272
+2026-12-11 17:33:01,707 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=496 death_count=NA death_overlap=NA target_xy=872.0,554.0 live_count=1 player=confirmed estimated=0 frame=14491 age_ms=79 prediction=-
+2026-12-11 17:33:02,170 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=14519 age_ms=74 prediction=- blocker=round_cooldown remaining_ms=43
+2026-12-11 17:33:02,257 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=598 death_count=NA death_overlap=NA target_xy=861.5,541.5 live_count=1 player=confirmed estimated=0 frame=14525 age_ms=73 prediction=-
+2026-12-11 17:33:02,951 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=599 death_count=NA death_overlap=NA target_xy=813.5,552.5 live_count=1 player=confirmed estimated=0 frame=14567 age_ms=55 prediction=-
+2026-12-11 17:33:03,040 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=14573 age_ms=59 prediction=- blocker=round_cooldown remaining_ms=505
+2026-12-11 17:33:03,576 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=14605 age_ms=59 prediction=- blocker=target_outside_box nearby_count=1
+2026-12-11 17:33:03,815 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=14618 age_ms=75 prediction=- blocker=turn_queued side=left ack_side=right pose=- strong_pose=0 tries=0 requested_hold_ms=136
+2026-12-11 17:33:03,902 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=14624 age_ms=71 prediction=- blocker=turn_frame_after_ack side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:33:03,993 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=578 death_count=NA death_overlap=NA target_xy=471.5,553.5 live_count=1 player=confirmed estimated=0 frame=14631 age_ms=44 prediction=-
+2026-12-11 17:33:04,078 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=14635 age_ms=63 prediction=- blocker=round_cooldown remaining_ms=500
+2026-12-11 17:33:04,617 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=527 death_count=NA death_overlap=NA target_xy=542.0,548.5 live_count=1 player=confirmed estimated=0 frame=14665 age_ms=92 prediction=-
+2026-12-11 17:33:04,863 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=14681 age_ms=72 prediction=- blocker=round_cooldown remaining_ms=277
+2026-12-11 17:33:05,188 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=590 death_count=NA death_overlap=NA target_xy=524.0,542.0 live_count=1 player=confirmed estimated=0 frame=14701 age_ms=62 prediction=-
+2026-12-11 17:33:05,667 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=14727 age_ms=108 prediction=- blocker=round_cooldown remaining_ms=106
+2026-12-11 17:33:05,829 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=565 death_count=NA death_overlap=NA target_xy=550.0,546.0 live_count=1 player=confirmed estimated=0 frame=14739 age_ms=79 prediction=-
+2026-12-11 17:33:06,426 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=14777 age_ms=42 prediction=- blocker=target_outside_box nearby_count=0
+2026-12-11 17:33:07,725 - INFO - 🎯 新目标航点 [3] (L1): (91, 111)
+2026-12-11 17:33:07,737 - INFO - ✅ 到达航点 (120, 133)（盲打关闭，继续巡航）
+2026-12-11 17:33:09,502 - INFO - 👁️ 智能打怪：怪进入红框 ×1（目标在 left），准备攻击（本轮按 1 次）
+2026-12-11 17:33:09,514 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=613 death_count=NA death_overlap=NA target_xy=537.5,564.0 live_count=1 player=confirmed estimated=0 frame=14959 age_ms=104 prediction=-
+2026-12-11 17:33:09,600 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=14967 age_ms=51 prediction=- blocker=round_cooldown remaining_ms=504
+2026-12-11 17:33:10,128 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=569 death_count=NA death_overlap=NA target_xy=536.0,565.5 live_count=1 player=confirmed estimated=0 frame=14998 age_ms=60 prediction=-
+2026-12-11 17:33:10,364 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=15012 age_ms=65 prediction=- blocker=round_cooldown remaining_ms=335
+2026-12-11 17:33:10,751 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=644 death_count=NA death_overlap=NA target_xy=536.5,559.0 live_count=1 player=confirmed estimated=0 frame=15035 age_ms=58 prediction=-
+2026-12-11 17:33:11,139 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=15058 age_ms=61 prediction=- blocker=round_cooldown remaining_ms=269
+2026-12-11 17:33:11,449 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=530 death_count=NA death_overlap=NA target_xy=538.0,561.5 live_count=1 player=confirmed estimated=0 frame=15076 age_ms=78 prediction=-
+2026-12-11 17:33:11,898 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=15105 age_ms=54 prediction=- blocker=round_cooldown remaining_ms=61
+2026-12-11 17:33:11,985 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=550 death_count=NA death_overlap=NA target_xy=578.0,559.0 live_count=1 player=confirmed estimated=0 frame=15109 age_ms=69 prediction=-
+2026-12-11 17:33:12,588 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=504 death_count=NA death_overlap=NA target_xy=598.5,559.0 live_count=1 player=confirmed estimated=0 frame=15145 age_ms=72 prediction=-
+2026-12-11 17:33:12,675 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=15151 age_ms=56 prediction=- blocker=round_cooldown remaining_ms=425
+2026-12-11 17:33:13,130 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=15177 age_ms=77 prediction=- blocker=target_outside_box nearby_count=1
+2026-12-11 17:33:14,624 - INFO - 👁️ 智能打怪：怪进入红框 ×1（目标在 left），准备攻击（本轮按 1 次）
+2026-12-11 17:33:14,635 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=545 death_count=NA death_overlap=NA target_xy=362.5,547.5 live_count=1 player=confirmed estimated=0 frame=15268 age_ms=75 prediction=-
+2026-12-11 17:33:14,722 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=15273 age_ms=75 prediction=- blocker=round_cooldown remaining_ms=452
+2026-12-11 17:33:15,171 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=627 death_count=NA death_overlap=NA target_xy=464.0,552.5 live_count=1 player=confirmed estimated=0 frame=15301 age_ms=56 prediction=-
+2026-12-11 17:33:15,483 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=15317 age_ms=94 prediction=- blocker=round_cooldown remaining_ms=331
+2026-12-11 17:33:15,869 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=592 death_count=NA death_overlap=NA target_xy=528.0,543.0 live_count=1 player=confirmed estimated=0 frame=15342 age_ms=73 prediction=-
+2026-12-11 17:33:16,260 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=15365 age_ms=75 prediction=- blocker=round_cooldown remaining_ms=217
+2026-12-11 17:33:16,503 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=537 death_count=NA death_overlap=NA target_xy=586.0,553.0 live_count=1 player=confirmed estimated=0 frame=15380 age_ms=62 prediction=-
+2026-12-11 17:33:17,042 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=15411 age_ms=83 prediction=- blocker=round_cooldown remaining_ms=6
+2026-12-11 17:33:17,132 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=543 death_count=NA death_overlap=NA target_xy=585.0,544.0 live_count=1 player=confirmed estimated=0 frame=15418 age_ms=67 prediction=-
+2026-12-11 17:33:17,734 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=660 death_count=NA death_overlap=NA target_xy=651.0,551.5 live_count=1 player=confirmed estimated=0 frame=15455 age_ms=49 prediction=-
+2026-12-11 17:33:17,824 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=15459 age_ms=71 prediction=- blocker=round_cooldown remaining_ms=566
+2026-12-11 17:33:18,451 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=15496 age_ms=77 prediction=- blocker=target_outside_box nearby_count=1
+2026-12-11 17:33:19,561 - INFO - 🧗 进入爬绳(L1→L2 x=94)
+2026-12-11 17:33:22,819 - INFO - ✅ 爬到 L2（耗时 3.3s）
+2026-12-11 17:33:22,957 - INFO - 👁️ 智能打怪：怪进入红框 ×2（目标在 right），准备攻击（本轮按 1 次）
+2026-12-11 17:33:22,971 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=15765 age_ms=123 prediction=- blocker=turn_queued side=right ack_side=left pose=- strong_pose=0 tries=0 requested_hold_ms=170
+2026-12-11 17:33:23,059 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=15774 age_ms=64 prediction=- blocker=turn_frame_after_ack side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:33:23,145 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=15779 age_ms=64 prediction=- blocker=turn_holding side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:33:23,465 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=646 death_count=NA death_overlap=NA target_xy=581.0,444.0 live_count=1 player=confirmed estimated=0 frame=15797 age_ms=73 prediction=-
+2026-12-11 17:33:23,555 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=15803 age_ms=70 prediction=- blocker=round_cooldown remaining_ms=537
+2026-12-11 17:33:24,154 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=580 death_count=NA death_overlap=NA target_xy=581.5,454.0 live_count=3 player=confirmed estimated=0 frame=15840 age_ms=58 prediction=-
+2026-12-11 17:33:24,401 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=15852 age_ms=93 prediction=- blocker=round_cooldown remaining_ms=346
+2026-12-11 17:33:24,561 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=15863 age_ms=76 prediction=- blocker=turn_queued side=right ack_side=left pose=- strong_pose=0 tries=0 requested_hold_ms=175
+2026-12-11 17:33:24,649 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=15868 age_ms=82 prediction=- blocker=turn_frame_after_ack side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:33:24,740 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=15873 age_ms=89 prediction=- blocker=turn_holding side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:33:24,829 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=594 death_count=NA death_overlap=NA target_xy=747.0,465.0 live_count=1 player=confirmed estimated=0 frame=15878 age_ms=95 prediction=-
+2026-12-11 17:33:25,147 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=15897 age_ms=92 prediction=- blocker=round_cooldown remaining_ms=282
+2026-12-11 17:33:25,457 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=594 death_count=NA death_overlap=NA target_xy=834.5,476.0 live_count=1 player=confirmed estimated=0 frame=15916 age_ms=89 prediction=-
+2026-12-11 17:33:25,847 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=15940 age_ms=74 prediction=- blocker=turn_queued side=left ack_side=right pose=- strong_pose=0 tries=0 requested_hold_ms=135
+2026-12-11 17:33:26,021 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=15951 age_ms=68 prediction=- blocker=turn_frame_after_ack side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:33:26,192 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=648 death_count=NA death_overlap=NA target_xy=824.0,486.5 live_count=1 player=confirmed estimated=0 frame=15960 age_ms=89 prediction=-
+2026-12-11 17:33:26,280 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=15968 age_ms=49 prediction=- blocker=round_cooldown remaining_ms=554
+2026-12-11 17:33:26,665 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=550 death_count=NA death_overlap=NA target_xy=650.5,479.0 live_count=2 player=confirmed estimated=0 frame=15989 age_ms=80 prediction=-
+2026-12-11 17:33:26,824 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=15999 age_ms=80 prediction=- blocker=turn_queued side=right ack_side=left pose=- strong_pose=0 tries=0 requested_hold_ms=182
+2026-12-11 17:33:26,983 - INFO - [打怪诊断] 单体出手等待 live_count=3 player=confirmed estimated=0 frame=16007 age_ms=102 prediction=- blocker=turn_frame_after_ack side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:33:27,147 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=560 death_count=NA death_overlap=NA target_xy=589.0,480.0 live_count=2 player=confirmed estimated=0 frame=16018 age_ms=80 prediction=-
+2026-12-11 17:33:27,236 - INFO - [打怪诊断] 单体出手等待 live_count=4 player=confirmed estimated=0 frame=16023 age_ms=85 prediction=- blocker=round_cooldown remaining_ms=466
+2026-12-11 17:33:27,718 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=610 death_count=NA death_overlap=NA target_xy=590.0,484.0 live_count=2 player=confirmed estimated=0 frame=16052 age_ms=76 prediction=-
+2026-12-11 17:33:28,035 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=16069 age_ms=115 prediction=- blocker=round_cooldown remaining_ms=282
+2026-12-11 17:33:28,355 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=16092 age_ms=47 prediction=- blocker=turn_queued side=right ack_side=left pose=- strong_pose=0 tries=0 requested_hold_ms=106
+2026-12-11 17:33:28,521 - INFO - [打怪诊断] 单体出手等待 live_count=3 player=confirmed estimated=0 frame=16100 age_ms=87 prediction=- blocker=turn_frame_after_ack side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:33:28,687 - INFO - [打怪诊断] 单体出手等待 live_count=NA player=estimated estimated=1 frame=16110 age_ms=88 prediction=world blocker=role_unconfirmed estimate_reason=world_prediction world_blocker=- stationary_blocker=movement_input directional_observation=0 released_turn=completed
+2026-12-11 17:33:28,777 - INFO - [打怪诊断] 单体出手等待 live_count=0 player=confirmed estimated=0 frame=16115 age_ms=93 prediction=- blocker=target_outside_box nearby_count=1
+2026-12-11 17:33:29,094 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=16135 age_ms=68 prediction=- blocker=turn_repeat_guard side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:33:29,263 - INFO - [打怪诊断] 单体出手等待 live_count=2 player=confirmed estimated=0 frame=16144 age_ms=97 prediction=- blocker=turn_queued side=right ack_side=left pose=- strong_pose=0 tries=0 requested_hold_ms=165
+2026-12-11 17:33:29,425 - INFO - [打怪诊断] 单体出手等待 live_count=3 player=confirmed estimated=0 frame=16155 age_ms=77 prediction=- blocker=turn_frame_after_ack side=left ack_side=left pose=- strong_pose=0 tries=1
+2026-12-11 17:33:29,899 - INFO - [打怪诊断] 单体出手等待 live_count=NA player=estimated estimated=1 frame=16185 age_ms=44 prediction=held blocker=role_unconfirmed estimate_reason=short_position_hold world_blocker=minimap_world_unavailable stationary_blocker=stationary_lease_unavailable directional_observation=0 released_turn=-
+2026-12-11 17:33:30,652 - INFO - [打怪诊断] 单体出手等待 live_count=NA player=lost estimated=0 frame=16232 age_ms=21 prediction=- blocker=role_unconfirmed estimate_reason=short_window_expired world_blocker=minimap_world_unavailable stationary_blocker=stationary_lease_unavailable directional_observation=0 released_turn=-
+2026-12-11 17:33:31,426 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=16274 age_ms=90 prediction=- blocker=turn_queued side=right ack_side=left pose=- strong_pose=0 tries=0 requested_hold_ms=155
+2026-12-11 17:33:31,516 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=16281 age_ms=64 prediction=- blocker=turn_frame_after_ack side=right ack_side=right pose=- strong_pose=0 tries=1
+2026-12-11 17:33:31,610 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=642 death_count=NA death_overlap=NA target_xy=995.0,514.0 live_count=1 player=confirmed estimated=0 frame=16284 age_ms=108 prediction=-
+2026-12-11 17:33:31,701 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=16292 age_ms=71 prediction=- blocker=round_cooldown remaining_ms=548
+2026-12-11 17:33:32,307 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=661 death_count=NA death_overlap=NA target_xy=992.0,496.0 live_count=1 player=confirmed estimated=0 frame=16329 age_ms=55 prediction=-
+2026-12-11 17:33:32,476 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=16336 age_ms=103 prediction=- blocker=round_cooldown remaining_ms=505
+2026-12-11 17:33:33,012 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=660 death_count=NA death_overlap=NA target_xy=991.0,487.5 live_count=1 player=confirmed estimated=0 frame=16371 age_ms=57 prediction=-
+2026-12-11 17:33:33,255 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=16385 age_ms=62 prediction=- blocker=round_cooldown remaining_ms=410
+2026-12-11 17:33:33,713 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=512 death_count=NA death_overlap=NA target_xy=986.0,470.0 live_count=2 player=confirmed estimated=0 frame=16411 age_ms=97 prediction=-
+2026-12-11 17:33:34,036 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=16431 age_ms=77 prediction=- blocker=round_cooldown remaining_ms=184
+2026-12-11 17:33:34,279 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=659 death_count=NA death_overlap=NA target_xy=986.0,470.0 live_count=2 player=confirmed estimated=0 frame=16444 age_ms=105 prediction=-
+2026-12-11 17:33:34,802 - INFO - [打怪诊断] 单体出手等待 live_count=1 player=confirmed estimated=0 frame=16479 age_ms=53 prediction=- blocker=round_cooldown remaining_ms=127
+2026-12-11 17:33:34,961 - INFO - [打怪诊断] 提交攻击 1 次 key=A mode=directional group_sticky=0 round_gate_ms=598 death_count=NA death_overlap=NA target_xy=985.5,477.0 live_count=1 player=confirmed estimated=0 frame=16486 age_ms=99 prediction=-
+2026-12-11 17:33:35,521 - INFO - ⏹ 停止
+2026-12-11 17:33:35,553 - INFO - [本地报警] 已停手 · 小地图连续无法定位
+2026-12-11 17:33:35,597 - INFO - [本地报警] 已保存现场：[本地路径]
