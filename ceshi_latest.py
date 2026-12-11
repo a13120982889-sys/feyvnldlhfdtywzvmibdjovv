@@ -5995,6 +5995,7 @@ class AutoBot:
         if not (self.run and self.vision_enabled and vision):
             self._finish_role_loss(time.monotonic(), None, "capture_unavailable")
             self._combat_review_role = self._combat_review_position = None
+            self._combat_review_projection = None
             self._finish_combat_wait(time.monotonic(), "capture_unavailable")
             return
         captured = vision.get("capture_ts", vision.get("frame_ts", 0.))
@@ -6021,6 +6022,8 @@ class AutoBot:
             self._combat_review_position = (stamp, (x + width * .5, y + height), world)
         previous_status = previous[1] if previous is not None else "-"
         diagnostic = vision.get("role_estimate_diagnostic")
+        if scope[0] == "010004134" and diagnostic is not None:
+            self._review_role_projection(scope, timing, player, status, diagnostic)
         reason = vision.get("role_estimate_result") or getattr(diagnostic, "reason", None) or "-"
         if status == "lost" and previous_status != "lost":
             sequence = getattr(self, "_combat_review_loss_sequence", 0) + 1
@@ -6039,6 +6042,43 @@ class AutoBot:
                                     detail=(f" map={scope[0] or '-'} mode={self.attack_pattern} capture_mono_s={stamp:.6f}"
                                             f" from_status={previous_status} to_status={status}"
                                             f" from_source={previous_source} estimate_source={source} cause={reason}"))
+
+    def _review_role_projection(self, scope, timing, player, status, diagnostic):
+        reason = diagnostic.reason
+        if diagnostic.world_blocker == "world_projection_drift":
+            trigger = "world_projection_drift"
+        elif reason in ("world_projection_drift", "minimap_excursion_pending"):
+            trigger = reason
+        else:
+            return
+        frame, stamp = timing.get("capture_sequence"), timing.get("captured_mono")
+        if frame is None or stamp is None or not diagnostic.stationarity_trace:
+            return
+        previous = getattr(self, "_combat_review_projection", None)
+        if previous is not None and previous[0] == scope:
+            _, last_frame, logged_at = previous
+            if frame <= last_frame:
+                return
+        else:
+            logged_at = {}
+        self._combat_review_projection = scope, frame, logged_at
+        # Keep the first actual loss even if its drift was already seen while estimated.
+        key = trigger, status
+        if stamp - logged_at.get(key, float("-inf")) < .25:
+            return
+        logged_at[key] = stamp
+        payload = dict(diagnostic.stationarity_trace, reason=trigger, estimate_reason=reason,
+                       world_blocker=diagnostic.world_blocker, stationary_blocker=diagnostic.stationary_blocker,
+                       minimap_delta_px=diagnostic.minimap_delta_px, projection_delta_px=diagnostic.projection_delta_px,
+                       lock_age_s=diagnostic.lock_age_s, anchor_age_s=diagnostic.anchor_age_s,
+                       limit_s=diagnostic.limit_s)
+        try:
+            trace = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        except (TypeError, ValueError) as exc:
+            trace = json.dumps({"reason": trigger, "trace_error": str(exc)}, ensure_ascii=False)
+        self._log_combat_sample("定位投影取证", player, None,
+                                detail=(f" map={scope[0]} capture_epoch={scope[1] if scope[1] is not None else '-'}"
+                                        f" capture_mono_s={stamp:.6f} trace={trace}"))
 
     @staticmethod
     def _review_position_text(position, stamp):
@@ -8818,6 +8858,7 @@ class AutoBot:
         self._finish_role_loss(now, self._vision_player(), "stopped")
         self._finish_combat_wait(now, "stopped")
         self._combat_review_role = self._combat_review_position = None
+        self._combat_review_projection = None
         self._combat_review_health = self._combat_review_last_hp_drop = self._combat_review_turn_proof = None
         self.run = False; self.st = self.IDLE; self.sub_st = None
         self._smart_active = False; self._smart_target_x = None
@@ -14221,6 +14262,10 @@ class App:
 
         ★ 同类冷却只决定"打不打印"，不改任何游戏逻辑（加血/加蓝/打怪完全不受影响）。
         """
+        if msg.startswith("[打怪诊断] 定位投影取证 "):
+            # The full frame history is already rate-limited. Keep it off the Tk log view.
+            logger.info(msg)
+            return
         timestamp_ms = time.time_ns() // 1_000_000
         allowed, skipped = self._log_allowed(msg)
         if allowed and skipped:

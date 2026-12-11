@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -807,7 +808,8 @@ class StandaloneRoleOcclusionTests(TestCase):
         for case, age, shift, flash, moving, source, feet in cases:
             with self.subTest(case=case):
                 self._configure_combat_jitter()
-                self.tracker._settling_world_anchor = self.tracker._stationary_world_anchor
+                anchor = self.tracker._stationary_world_anchor
+                self.tracker._settling_world_anchor = anchor
                 now = 10. + age
                 # The live trace records the current dot and the elapsed age.
                 # Two preceding excursions reproduce the history rejection.
@@ -834,7 +836,13 @@ class StandaloneRoleOcclusionTests(TestCase):
                 self.assertIsNone(provisional.world_prediction_age_s)
                 self.assertIsNone(provisional.lost_stationary_owner)
                 self.assertIsNone(provisional.minimap_world_sample)
-                self.assertIsNone(self.tracker._stationary_world_anchor)
+                self.assertIsNone(provisional.patrol_stop_feet)
+                if moving:
+                    self.assertIsNone(self.tracker._stationary_world_anchor)
+                    self.assertEqual(diagnostic.stationarity_trace["anchor_clear_reason"], "excursion_clear")
+                else:
+                    self.assertIs(self.tracker._stationary_world_anchor, anchor)
+                    self.assertEqual(diagnostic.stationarity_trace["anchor_retained_reason"], "excursion_returned")
                 self.assertIsNone(self.tracker._settling_world_anchor)
                 self.assertEqual(self.tracker.last_lock, 10.)
 
@@ -842,6 +850,46 @@ class StandaloneRoleOcclusionTests(TestCase):
                 confirmed = self.tracker.update(self.frame, now + .03, map_id="1", confirmed_map_id="1")
                 self.assertEqual((confirmed.bbox, confirmed.feet), (BODY, FEET))
                 self.assertEqual(confirmed.minimap_world_sample, (now + .03, 200., 300.))
+
+    def test_returned_excursion_rechecks_the_anchor_before_using_world_position(self):
+        self.tracker.geometry = SimpleNamespace(get=lambda _, data={"map_id": 1}: data, close=Mock())
+        self.packet["yellow"] = True
+        for shift in (6.3, 145.4):
+            with self.subTest(shift=shift):
+                self._configure_combat_jitter()
+                anchor = self.tracker._stationary_world_anchor
+                self.world_prior["anchor_age"] = .047
+                with patch.object(self.tracker, "_white_flash", return_value=True):
+                    first = self._jitter_observation(
+                        10.047, [(9.88, 0., 0.), (9.92, 2., 0.), (9.967, 2., 0.), (10.047, 0., 0.)],
+                        screen=(FEET[0] + 6.3, FEET[1]), confirmed_map_id="1")
+                self.assertEqual(first.estimate_diagnostic.reason, "minimap_excursion_pending")
+                self.assertEqual(first.prediction_source, "held")
+                self.assertIs(self.tracker._stationary_world_anchor, anchor)
+                self.assertIsNone(first.world_prediction_age_s)
+                self.assertIsNone(first.minimap_world_sample)
+                self.assertIsNone(first.patrol_stop_feet)
+                self.assertIsNone(first.lost_stationary_owner)
+
+                self.world_prior.update(anchor_age=.234, yellow_moving=(False, False))
+                # Old outliers are now outside the history window. For the bad fit,
+                # move the camera term as well as the raw prior point.
+                camera_x = 28. + (145.4 if shift > 100. else 0.)
+                next_observation = self._jitter_observation(
+                    10.234, [(10.047, 0., 0.), (10.13, 0., 0.), (10.234, 0., 0.)],
+                    camera_x=camera_x, screen=(FEET[0] - shift, FEET[1]), confirmed_map_id="1")
+                diagnostic = next_observation.estimate_diagnostic
+                self.assertEqual(diagnostic.minimap_delta_px, (0., 0.))
+                if shift > 100.:
+                    self.assertEqual(diagnostic.reason, "world_projection_drift")
+                    self.assertAlmostEqual(diagnostic.projection_delta_px, 145.4)
+                    self.assertIsNone(next_observation.predicted_feet)
+                    self.assertIsNone(next_observation.lost_stationary_owner)
+                    self.assertIsNone(self.tracker._stationary_world_anchor)
+                else:
+                    self.assertEqual(next_observation.prediction_source, "world")
+                    self.assertEqual(next_observation.predicted_feet, FEET)
+                    self.assertTrue(diagnostic.stationary_jitter)
 
     def test_short_minimap_excursion_tolerates_logged_dot_jumps_without_world_proof(self):
         self.tracker.geometry = SimpleNamespace(get=lambda _, data={"map_id": 1}: data, close=Mock())
@@ -1237,6 +1285,43 @@ class StandaloneRoleOcclusionTests(TestCase):
                 self.assertEqual(diagnostic.stationary_blocker, "movement_input" if direction else
                                  "stationarity_unverified" if rejected else "")
                 self.assertEqual(diagnostic.stationary_jitter, not rejected)
+
+    def test_tomb_projection_trace_accounts_for_world_and_camera_after_the_anchor_is_cleared(self):
+        map_id = "010004134"
+        self.world = 0.
+        self.world_context = {
+            "map_id": map_id, "world_basis": (Path("private-profile"), map_id, (3, 60, 125, 77)),
+            "steps": (16., 16.), "horizontal_moving": False,
+        }
+        self.world_prior = {
+            "screen": (171., 138.), "world": (200., 300.), "camera_world": (29., 162.), "anchor_age": 0.,
+            "stationary": (True, True), "yellow_moving": (False, False), "source": "world_stationary",
+        }
+        self.packet["camera_diagnostics"] = {"flow_quality": .92}
+        self.tracker.update(self.frame, 10., map_id=map_id, stream_epoch=7)
+        self.packet["observed"] = False
+        self.world_prior["anchor_age"] = .21
+        self.tracker.update(self.flash, 10.21, map_id=map_id, stream_epoch=7, stationary_symmetric_combat=True)
+        self.world_context["world"] = (216., 332.)
+        self.world_prior.update(
+            screen=(193., 220.), world=(210., 340.), camera_world=(17., 120.), anchor_age=.31,
+            stationary=(False, False), yellow_moving=(True, True), source="background_flow",
+            recent_raw_world=((10.21, (200., 300.)), (10.31, (216., 332.))),
+        )
+
+        lost = self.tracker.update(self.flash, 10.31, map_id=map_id, stream_epoch=7, stationary_symmetric_combat=True)
+
+        self.assertEqual(lost.estimate_diagnostic.reason, "world_projection_drift")
+        trace = lost.estimate_diagnostic.stationarity_trace
+        self.assertEqual(trace["anchor_clear_reason"], "world_projection_drift")
+        self.assertEqual(trace["anchor_clear_at_mono_s"], 10.31)
+        self.assertEqual(trace["projection_anchor"]["capture_mono_s"], 10.)
+        self.assertEqual([row["capture_mono_s"] for row in trace["projection_samples_250ms"]], [10.21, 10.31])
+        self.assertEqual(trace["recent_raw_world"][-1]["offset_px"], (1., 2.))
+        self.assertEqual(trace["projection_components_px"], {
+            "world": (10., 40.), "camera": (-12., -42.), "anchor_residual": (-1., -1.), "screen": (21., 81.),
+        })
+        self.assertNotIn("private-profile", json.dumps(trace))
 
     def test_camera_prior_publishes_each_axis_age_without_changing_stationarity(self):
         camera = PlayerCameraPrior()

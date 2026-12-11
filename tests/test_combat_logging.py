@@ -37,6 +37,14 @@ class CombatLoggingTests(unittest.TestCase):
         entries = [call.args[0] for call in instance._log_ui.call_args_list]
         self.assertCountEqual(entries, [(777, message), (938, message)])
         self.assertIn(".777] ", instance._format_log_entry((777, message)))
+        trace = '[打怪诊断] 定位投影取证 frame=1274 trace={"samples":[0,1]}'
+        instance._log_ui.reset_mock()
+        namespace["logger"].reset_mock()
+        with redirect_stdout(StringIO()) as stdout:
+            instance.log(trace)
+        namespace["logger"].info.assert_called_once_with(trace)
+        instance._log_ui.assert_not_called()
+        self.assertEqual(stdout.getvalue(), "")
 
     def test_logs_cast_and_role_transitions_separately(self):
         sim = Simulation(4112)
@@ -108,6 +116,53 @@ class CombatLoggingTests(unittest.TestCase):
         self.assertIn("last_confirmed_screen=25.0,60.0 last_confirmed_world=120.0,250.0", starts[0])
         self.assertIn("duration_ms=320 end_reason=visual_reacquired", ends[0])
         self.assertTrue(any("from_source=held estimate_source=flow" in row for row in messages))
+
+    def test_projection_trace_keeps_excursion_and_drift_in_the_same_loss(self):
+        sim = Simulation(4112)
+        bot = sim.bot
+        bot._review_role_projection.__func__.__globals__["json"] = json
+        bot.set_attack_pattern("normal", .1, .2)
+        bot.vision_enabled = True
+        messages = []
+        bot.log = messages.append
+        held = SimpleNamespace(locked=True, predicted=True, prediction_source="held")
+        history = [{"capture_mono_s": sim.clock.now, "world": [430.2, -279.0]}]
+
+        def publish(frame, owner, reason, *, span=0, epoch=3, map_id="010004134", blocker=""):
+            sim.advance(span)
+            stamp = sim.clock.now
+            diagnostic = RoleEstimateDiagnostic(
+                reason, world_blocker=blocker, projection_delta_px=145.4 if blocker else 6.3,
+                stationarity_trace={"projection_samples_250ms": history},
+            )
+            bot.set_vision({
+                "capture_ts": stamp, "map_id": map_id, "player": owner, "role_estimate_diagnostic": diagnostic,
+                "timing": {"captured_mono": stamp, "capture_epoch": epoch, "capture_sequence": frame},
+            })
+
+        publish(29217, held, "short_position_hold")
+        publish(29218, held, "minimap_excursion_pending", span=.02)
+        publish(29218, held, "minimap_excursion_pending")
+        publish(29219, held, "minimap_excursion_pending", span=.02)
+        publish(29225, held, "short_position_hold", span=.10, blocker="world_projection_drift")
+        publish(29229, None, "world_projection_drift", span=.067, blocker="world_projection_drift")
+        publish(29230, None, "world_projection_drift", span=.02, blocker="world_projection_drift")
+        publish(1, None, "world_projection_drift", epoch=4, blocker="world_projection_drift")
+        publish(2, None, "world_projection_drift", map_id="other", epoch=4, blocker="world_projection_drift")
+
+        logs = [row for row in messages if "定位投影取证" in row]
+        self.assertEqual(len(logs), 4)
+        self.assertIn("player=estimated estimated=1 frame=29218", logs[0])
+        self.assertIn("player=estimated estimated=1 frame=29225", logs[1])
+        self.assertIn("player=lost estimated=0 frame=29229", logs[2])
+        self.assertIn("frame=1", logs[3])
+        self.assertIn("capture_epoch=4", logs[3])
+        records = [json.loads(row.partition(" trace=")[2]) for row in logs]
+        self.assertEqual(records[0]["reason"], "minimap_excursion_pending")
+        self.assertEqual(records[1]["reason"], "world_projection_drift")
+        self.assertEqual(records[1]["estimate_reason"], "short_position_hold")
+        self.assertEqual(records[2]["projection_delta_px"], 145.4)
+        self.assertEqual(records[2]["projection_samples_250ms"], history)
 
     def test_health_review_deduplicates_producer_frames_and_ignores_old_scopes(self):
         sim = Simulation(4112)
