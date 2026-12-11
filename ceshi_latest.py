@@ -6047,6 +6047,8 @@ class AutoBot:
         reason = diagnostic.reason
         if diagnostic.world_blocker == "world_projection_drift":
             trigger = "world_projection_drift"
+        elif (diagnostic.stationarity_trace or {}).get("anchor_retained_reason") == "projection_drift_recovered":
+            trigger = "projection_drift_recovered"
         elif reason in ("world_projection_drift", "minimap_excursion_pending"):
             trigger = reason
         else:

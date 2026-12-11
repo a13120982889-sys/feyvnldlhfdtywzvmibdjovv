@@ -367,7 +367,10 @@ class CaptureConsumerTests(TestCase):
         self._assert_provisional_position_is_preview_only("world_settling_hold", "held")
 
     def test_actor_flow_hold_cannot_publish_combat_evidence_world_pose_or_patrol_stop(self):
-        self._assert_provisional_position_is_preview_only("actor_flow_hold", "flow")
+        self._assert_provisional_position_is_preview_only("actor_flow_hold", "flow", search_only=True)
+
+    def test_projection_drift_pending_cannot_publish_combat_evidence_world_pose_or_patrol_stop(self):
+        self._assert_provisional_position_is_preview_only("world_projection_drift_pending", "held")
 
     def test_patrol_stop_needs_verified_position_and_fresh_same_layer_target(self):
         from vision_module.standalone_role import RoleEstimateDiagnostic
@@ -414,8 +417,9 @@ class CaptureConsumerTests(TestCase):
                     self.assertIsNone(panel._directional_observation(sample, state, "010003068", [live],
                                                                     check_level=False))
 
-    def _assert_provisional_position_is_preview_only(self, reason, prediction_source, *, patrol_stop=False):
-        from vision_module.standalone_role import RoleEstimateDiagnostic
+    def _assert_provisional_position_is_preview_only(self, reason, prediction_source, *,
+                                                     patrol_stop=False, search_only=False):
+        from vision_module.standalone_role import RoleEstimateDiagnostic, RoleObservation
         from vision_module.vision_panel import PlayerState, VisionPanel
 
         now = time.monotonic()
@@ -432,6 +436,18 @@ class CaptureConsumerTests(TestCase):
             world_prediction_age_s=.14 if prediction_source == "world" else None,
             estimate_diagnostic=RoleEstimateDiagnostic(reason, lock_age_s=1.8, limit_s=2.5),
         )
+        if search_only:
+            adapter = VisionPanel.__new__(VisionPanel)
+            adapter._nearby_map = (map_id,)
+            adapter._maple_role = SimpleNamespace(
+                update=Mock(return_value=RoleObservation(
+                    calibrated=True, prediction_source=prediction_source,
+                    estimate_diagnostic=RoleEstimateDiagnostic(reason, lock_age_s=.27, limit_s=.35),
+                )),
+            )
+            state = adapter._track_nameplate_player(frame, None, now, stream_epoch=sample.epoch)
+            self.assertIsNone(state.last_confirmed_bbox)
+            self.assertIsNone(state.predicted_feet)
         stop = Event()
         published = []
 
@@ -472,7 +488,10 @@ class CaptureConsumerTests(TestCase):
 
         result, = published
         self.assertTrue(result["provisional_role_frame"])
-        self.assertEqual(result["player"].last_confirmed_bbox, confirmed_box)
+        self.assertTrue(result["player"].locked)
+        self.assertTrue(result["player"].predicted)
+        self.assertIsNone(result["player"].bbox)
+        self.assertEqual(result["player"].last_confirmed_bbox, state.last_confirmed_bbox)
         self.assertEqual(result["player"].predicted_feet, state.predicted_feet)
         self.assertEqual(result["player"].prediction_source, prediction_source)
         self.assertIsNone(result["player"].world_prediction_age_s)

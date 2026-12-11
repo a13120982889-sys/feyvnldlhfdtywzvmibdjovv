@@ -1646,6 +1646,7 @@ class VisionPanel:
             getattr(diagnostic, "reason", "") in (
                 "capture_not_new", "stationary_anchor_hold", "minimap_excursion_pending",
                 "moving_world_observation", "world_settling_hold", "actor_flow_hold",
+                "world_projection_drift_pending",
             )
             or getattr(diagnostic, "stationary_blocker", "") == "minimap_outlier_pending"
         )
@@ -1682,8 +1683,9 @@ class VisionPanel:
             return PlayerState(search_mode="自动识别本人", nameplate_status=message,
                                estimate_diagnostic=estimate_diagnostic)
         if tracked.bbox is None:
+            search_only = getattr(estimate_diagnostic, "reason", "") == "actor_flow_hold"
             return PlayerState(
-                locked=tracked.last_bbox is not None, predicted=True,
+                locked=search_only or tracked.last_bbox is not None, predicted=True,
                 last_confirmed_bbox=tracked.last_bbox, role_identity=tracked.identity,
                 face=tracked.facing, prediction_source=getattr(tracked, "prediction_source", ""),
                 search_mode=("名牌已锁，短时遮挡"

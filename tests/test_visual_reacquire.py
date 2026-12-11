@@ -5,7 +5,9 @@ from unittest.mock import patch
 
 import numpy as np
 
+from vision_module.player_localization_standalone.player_localization_lab import locator as locator_module
 from vision_module.player_localization_standalone.src.vision import player_localizer
+from vision_module.standalone_role import locator_settings
 
 
 class VisualReacquireTests(TestCase):
@@ -64,6 +66,29 @@ class VisualReacquireTests(TestCase):
         self.assertFalse(report['observed'])
         self.assertIsNone(report['selected'])
         self.assertEqual(self.detector.last_player_observed_time, 0)
+
+    def test_locator_actor_flow_hint_only_searches_the_frame_that_received_it(self):
+        with patch.object(locator_module, 'PlayerLocalizer', return_value=self.detector):
+            locator = locator_module.PlayerLocator(None, locator_settings('010004134'))
+        self.detector._player_motion_context = lambda _frame, _regions: locator.context
+        missing_minimap = SimpleNamespace(inner_box=None, is_detected=False, registered_full_canvas=False)
+
+        with patch.object(locator, '_observe_minimap', return_value=(missing_minimap, None)):
+            with patch.object(player_localizer, 'scan_verified_name', return_value=[]):
+                _, hinted = locator.process(self.frame, 10.27, direction=1, render=False,
+                                            capture_epoch=3, actor_reacquire_feet=self.feet)
+                _, next_frame = locator.process(self.frame, 10.36, direction=1, render=False, capture_epoch=3)
+
+        self.assertEqual(hinted['world_context']['visual_reacquire_source'], 'actor_flow')
+        self.assertEqual(hinted['world_context']['visual_reacquire_feet'], self.feet)
+        self.assertEqual(hinted['nameplate_diagnostics']['counts']['visual_reacquire_scan'], 1)
+        self.assertFalse(hinted['observed'])
+        self.assertIsNone(hinted['feet'])
+        self.assertIsNone(hinted['player_bbox'])
+        self.assertIsNone(hinted['world'])
+        self.assertEqual(self.detector.last_player_observed_time, 0)
+        self.assertNotIn('visual_reacquire_feet', next_frame['world_context'])
+        self.assertNotIn('visual_reacquire_scan', next_frame['nameplate_diagnostics']['counts'])
 
     def test_name_candidate_from_extra_roi_still_needs_spatial_acceptance(self):
         self.detector._player_vote_accepted = lambda *_: False

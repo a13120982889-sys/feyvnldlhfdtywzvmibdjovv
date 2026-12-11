@@ -1806,8 +1806,7 @@ class PlayerLocalizer:
             if allow_global_rescan:
                 self._last_rejected_player_scan_at = now_t
 
-        # The locator verifies this old foot position against the current frame's
-        # map, input and floor. It supplies search bounds, never a position vote.
+        # A reacquisition hint selects where to look for current identity evidence.
         reacquire_votes = set()
         reacquire_features = set()
         search_feet = (context or {}).get('visual_reacquire_feet')

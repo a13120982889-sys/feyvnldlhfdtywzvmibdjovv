@@ -258,13 +258,13 @@ class StandaloneRoleOcclusionTests(TestCase):
         self.assertEqual(held.predicted_feet, FEET)
         self.assertFalse(held.certified_stationary_world)
 
-    def test_current_actor_flow_alone_gets_only_short_preview_grace(self):
+    def test_current_actor_flow_alone_only_supplies_a_visual_search_hint(self):
         translated = cv2.warpAffine(self.frame, np.float32(((1., 0., 5.), (0., 1., 1.))), (360, 240))
         cases = (
             ("direct actor flow without yellow", translated, .30, {}, {}, "actor_flow_hold"),
             ("no yellow or actor flow", self.flash, .30, {}, {}, "short_window_expired"),
             ("grace expired", translated, .351, {}, {}, "short_window_expired"),
-            ("possible jump input", translated, .30, {"movement_active": True}, {}, "short_window_expired"),
+            ("movement without world coordinates", translated, .30, {"movement_active": True}, {}, "actor_flow_hold"),
             ("identity unresolved", translated, .30, {}, {"feature_identity_blocked": True}, "short_window_expired"),
         )
         for label, frame, age, input_state, overrides, reason in cases:
@@ -274,9 +274,12 @@ class StandaloneRoleOcclusionTests(TestCase):
                 self.assertEqual(self._seed_world_screen_observation(stationary=True).bbox, BODY)
                 self.packet.update(observed=False, **overrides)
                 self.world = None
+                self.locator.process = Mock(wraps=self._process)
                 result = self.tracker.update(frame, 10. + age, map_id="1", confirmed_map_id="1",
                                              stream_epoch=14, **input_state)
                 self.assertEqual(result.estimate_diagnostic.reason, reason)
+                self.assertIsNone(result.last_bbox)
+                self.assertIsNone(result.predicted_feet)
                 self.assertIsNone(result.patrol_stop_feet)
                 self.assertIsNone(result.minimap_world_sample)
                 self.assertIsNone(result.lost_stationary_owner)
@@ -284,9 +287,40 @@ class StandaloneRoleOcclusionTests(TestCase):
                 if reason == "actor_flow_hold":
                     self.assertEqual(result.estimate_diagnostic.limit_s, .35)
                     self.assertEqual(result.prediction_source, "flow")
-                    self.assertTrue(np.allclose(result.predicted_feet, (177., 140.), atol=.4))
+                    hint = self.locator.process.call_args.kwargs["actor_reacquire_feet"]
+                    self.assertTrue(np.allclose(hint, (177., 140.), atol=.4))
+
+    def test_moving_134px_world_drift_uses_flow_only_until_original_lock_expires(self):
+        self.frame = np.pad(self.frame, ((0, 110), (0, 0), (0, 0)))
+        translated = cv2.warpAffine(self.frame, np.float32(((1., 0., 9.), (0., 1., 2.))), (360, 350))
+        self.assertEqual(self._seed_world_screen_observation().bbox, BODY)
+        self.packet.update(observed=False)
+        self.world_prior.update(screen=(FEET[0] + 13.7, FEET[1] + 133.8))
+        self.locator.process = Mock(wraps=self._process)
+
+        for age in (.266, .34, .351):
+            with self.subTest(age=age):
+                self.world_prior["anchor_age"] = age
+                result = self.tracker.update(translated, 10. + age, map_id="1", confirmed_map_id="1",
+                                             stream_epoch=14, direction=1, movement_active=True)
+                self.assertAlmostEqual(result.estimate_diagnostic.projection_delta_px, 134.5, places=1)
+                self.assertEqual(result.estimate_diagnostic.world_blocker, "world_projection_drift")
+                self.assertIsNone(result.bbox)
+                self.assertIsNone(result.last_bbox)
+                self.assertIsNone(result.predicted_feet)
+                self.assertIsNone(result.patrol_stop_feet)
+                self.assertIsNone(result.lost_stationary_owner)
+                self.assertFalse(result.certified_stationary_world)
+                self.assertEqual(self.tracker.last_lock, 10.)
+                hint = self.locator.process.call_args.kwargs.get("actor_reacquire_feet")
+                if age <= .35:
+                    self.assertEqual(result.estimate_diagnostic.reason, "actor_flow_hold")
+                    self.assertAlmostEqual(result.estimate_diagnostic.lock_age_s, age)
+                    self.assertTrue(np.allclose(hint, (181., 141.), atol=.4))
+                    self.assertIsNone(result.minimap_world_sample)
                 else:
-                    self.assertIsNone(result.predicted_feet)
+                    self.assertEqual(result.estimate_diagnostic.reason, "short_window_expired")
+                    self.assertIsNone(hint)
 
     def test_single_yellow_hold_requires_stable_world_and_a_short_same_epoch_camera_gap(self):
         cases = (
@@ -763,6 +797,49 @@ class StandaloneRoleOcclusionTests(TestCase):
                                    stationary_directional_combat=combat and directional,
                                    confirmed_map_id=confirmed_map_id, movement_active=movement_active)
 
+    def test_projection_drift_keeps_dated_anchor_until_the_next_fresh_observation(self):
+        self.tracker.geometry = SimpleNamespace(get=lambda _, data={"map_id": 1}: data, close=Mock())
+        self.packet.update(player_bbox=(BODY[0], FEET[1] - 54, BODY[2], 54), yellow=True)
+        baseline = [(9.90, 0., 0.), (9.96, 0., 0.), (10., 0., 0.)]
+        outlier = (10.031, -1., 4.)
+        for recovery, combat in ((True, True), (True, False), (False, True)):
+            with self.subTest(recovery=recovery, combat=combat):
+                self._configure_combat_jitter()
+                anchor = self.tracker._stationary_world_anchor
+                self.world_prior["anchor_age"] = .031
+                suspect = self._jitter_observation(
+                    10.031, [*baseline, outlier], screen=(FEET[0], FEET[1] + 50.1),
+                    combat=False, confirmed_map_id="1")
+                diagnosis = suspect.estimate_diagnostic
+                self.assertEqual(diagnosis.reason, "world_projection_drift_pending")
+                self.assertEqual(diagnosis.world_blocker, "world_projection_drift")
+                self.assertAlmostEqual(diagnosis.projection_delta_px, 50.1)
+                self.assertIs(self.tracker._stationary_world_anchor, anchor)
+                self.assertIsNone(suspect.minimap_world_sample)
+                self.assertIsNone(suspect.patrol_stop_feet)
+                self.assertIsNone(suspect.world_prediction_age_s)
+                self.assertIsNone(suspect.lost_stationary_owner)
+
+                self.world_prior.update(anchor_age=.125, stationary=(True, True), yellow_moving=(False, False))
+                next_offset = (10.125, 0., 0.) if recovery else (10.125, -1.5, 4.5)
+                check = self._jitter_observation(
+                    10.125, [*baseline, outlier, next_offset],
+                    screen=(FEET[0], FEET[1] + (42.3 if recovery else 54.1)),
+                    combat=combat, confirmed_map_id="1")
+                diagnosis = check.estimate_diagnostic
+                if recovery:
+                    self.assertAlmostEqual(diagnosis.projection_delta_px, 42.3)
+                    self.assertEqual(diagnosis.stationarity_trace["anchor_retained_reason"], "projection_drift_recovered")
+                    self.assertEqual(check.prediction_source, "world")
+                    self.assertEqual(check.predicted_feet, FEET if combat else (FEET[0], FEET[1] + 42.3))
+                    self.assertEqual(self.tracker._stationary_world_anchor[:2], anchor[:2])
+                else:
+                    self.assertEqual(diagnosis.world_blocker, "world_projection_drift")
+                    self.assertIsNone(check.minimap_world_sample)
+                    self.assertIsNone(check.patrol_stop_feet)
+                    self.assertIsNone(self.tracker._stationary_world_anchor)
+                self.assertEqual(self.tracker.last_lock, 10.)
+
     def test_unresolved_minimap_excursion_holds_only_last_confirmed_pose(self):
         confirmed_box = (694, 508, 54, 68)
         confirmed_feet = (721, 576)
@@ -897,10 +974,16 @@ class StandaloneRoleOcclusionTests(TestCase):
                 diagnostic = next_observation.estimate_diagnostic
                 self.assertEqual(diagnostic.minimap_delta_px, (0., 0.))
                 if shift > 100.:
-                    self.assertEqual(diagnostic.reason, "world_projection_drift")
+                    self.assertEqual(diagnostic.reason, "world_projection_drift_pending")
                     self.assertAlmostEqual(diagnostic.projection_delta_px, 145.4)
                     self.assertIsNone(next_observation.predicted_feet)
                     self.assertIsNone(next_observation.lost_stationary_owner)
+                    self.assertIs(self.tracker._stationary_world_anchor, anchor)
+                    self.world_prior["anchor_age"] = .281
+                    repeated = self._jitter_observation(
+                        10.281, [(10.047, 0., 0.), (10.13, 0., 0.), (10.234, 0., 0.), (10.281, 0., 0.)],
+                        camera_x=camera_x, screen=(FEET[0] - shift, FEET[1]), confirmed_map_id="1")
+                    self.assertEqual(repeated.estimate_diagnostic.reason, "world_projection_drift")
                     self.assertIsNone(self.tracker._stationary_world_anchor)
                 else:
                     self.assertEqual(next_observation.prediction_source, "world")
@@ -1325,12 +1408,12 @@ class StandaloneRoleOcclusionTests(TestCase):
             recent_raw_world=((10.21, (200., 300.)), (10.31, (216., 332.))),
         )
 
-        lost = self.tracker.update(self.flash, 10.31, map_id=map_id, stream_epoch=7, stationary_symmetric_combat=True)
+        pending = self.tracker.update(self.flash, 10.31, map_id=map_id, stream_epoch=7, stationary_symmetric_combat=True)
 
-        self.assertEqual(lost.estimate_diagnostic.reason, "world_projection_drift")
-        trace = lost.estimate_diagnostic.stationarity_trace
-        self.assertEqual(trace["anchor_clear_reason"], "world_projection_drift")
-        self.assertEqual(trace["anchor_clear_at_mono_s"], 10.31)
+        self.assertEqual(pending.estimate_diagnostic.reason, "world_projection_drift_pending")
+        trace = pending.estimate_diagnostic.stationarity_trace
+        self.assertEqual(trace["anchor_retained_reason"], "projection_drift_pending")
+        self.assertIsNone(trace["anchor_clear_reason"])
         self.assertEqual(trace["projection_anchor"]["capture_mono_s"], 10.)
         self.assertEqual([row["capture_mono_s"] for row in trace["projection_samples_250ms"]], [10.21, 10.31])
         self.assertEqual(trace["recent_raw_world"][-1]["offset_px"], (1., 2.))
@@ -1338,6 +1421,14 @@ class StandaloneRoleOcclusionTests(TestCase):
             "world": (10., 40.), "camera": (-12., -42.), "anchor_residual": (-1., -1.), "screen": (21., 81.),
         })
         self.assertNotIn("private-profile", json.dumps(trace))
+
+        self.world_prior.update(anchor_age=.36,
+                                recent_raw_world=((10.21, (200., 300.)), (10.31, (216., 332.)), (10.36, (216., 332.))))
+        lost = self.tracker.update(self.flash, 10.36, map_id=map_id, stream_epoch=7, stationary_symmetric_combat=True)
+        self.assertEqual(lost.estimate_diagnostic.reason, "world_projection_drift")
+        trace = lost.estimate_diagnostic.stationarity_trace
+        self.assertEqual(trace["anchor_clear_reason"], "world_projection_drift")
+        self.assertEqual(trace["anchor_clear_at_mono_s"], 10.36)
 
     def test_camera_prior_publishes_each_axis_age_without_changing_stationarity(self):
         camera = PlayerCameraPrior()

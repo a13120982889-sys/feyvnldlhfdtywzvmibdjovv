@@ -379,7 +379,7 @@ class PlayerLocator:
         return anchor.feet
 
     def process(self, frame, frame_at, direction=0, *, render=True, visual_frame=None, capture_epoch=None,
-                visual_reacquire_anchor=None):
+                visual_reacquire_anchor=None, actor_reacquire_feet=None):
         total = time.perf_counter_ns()
         self.timing.current = {}
         started = time.perf_counter_ns()
@@ -404,6 +404,11 @@ class PlayerLocator:
             visual_reacquire_anchor, self.context, geometry, capture_epoch, direction)
         if reacquire_feet is not None:
             self.context["visual_reacquire_feet"] = reacquire_feet
+            self.context["visual_reacquire_source"] = "stationary_anchor"
+        elif actor_reacquire_feet is not None:
+            # The local identity search can use actor flow as a region of interest.
+            self.context["visual_reacquire_feet"] = actor_reacquire_feet
+            self.context["visual_reacquire_source"] = "actor_flow"
         if world is not None:
             if self.kalman.measurement_step_px != geometry.steps[0]:
                 self.kalman = self._new_kalman()
