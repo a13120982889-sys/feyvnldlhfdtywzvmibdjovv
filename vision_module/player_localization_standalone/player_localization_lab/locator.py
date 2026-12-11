@@ -14,7 +14,7 @@ import cv2
 from ..src.vision.player_localizer import PlayerLocalizer
 from ..src.vision.player_camera_prior import render_scale_context
 from ..src.vision.feature_identity import draw_feature_identity
-from ..src.vision.minimap_canvas import opaque_canvas_score
+from ..src.vision.minimap_canvas import match_opaque_viewport, opaque_canvas_score
 from .performance import LabTimings
 from ..src.vision.tracker import MinimapTracker
 from ..src.vision.world_filter import InputAwareHorizontalKalman
@@ -100,6 +100,7 @@ class PlayerLocator:
         self.minimap_scale_fallbacks = tuple(settings.get('minimap_scale_fallbacks', ()))
         self._scaled_minimap = None
         self._next_scale_probe = float('-inf')
+        self._yellow_diagnostic_at = {}
         self.screen_scale_context = render_scale_context((768,),adaptive=self.resolution_adaptive,
             correction=settings['world_screen_scale'],automatic=settings.get('world_screen_scale_auto',settings['world_screen_scale']==1.))
         self.geometry = MinimapGeometry(cache_path, settings['minimap_scale']) if cache_path else None
@@ -115,6 +116,7 @@ class PlayerLocator:
     def _new_tracker(self, scale, geometry):
         tracker = MinimapTracker(search_roi=(0, 0, 720, 540), enable_template_tracking=False)
         tracker.set_yellow_dot_algorithm(self.settings.get('yellow_algorithm', 'outlined'))
+        tracker.yellow_diagnostics_enabled = bool(self.settings.get("yellow_diagnostics"))
         tracker.set_minimap_display_scale(scale, adaptive=self.resolution_adaptive)
         if geometry is not None:
             tracker.set_expected_canvas_image(geometry.grays[0], identity=(geometry.map_id, scale),
@@ -219,6 +221,54 @@ class PlayerLocator:
                 return adjusted, geometry
         return result, self.geometry
 
+    def _yellow_diagnostic(self, frame, frame_at, observation, geometry, world):
+        details = getattr(observation, "yellow_diagnostic", None)
+        if details is None:
+            return None
+        box = observation.inner_box
+        if box is None:
+            state = "inner_box_missing"
+        elif observation.is_detected:
+            state = "yellow_found" if world is not None else "yellow_found_world_missing"
+        elif not details.get("mask_px"):
+            state = "hsv_empty"
+        elif details.get("ambiguous"):
+            state = "outline_ambiguous"
+        else:
+            state = "outline_rejected"
+        # Artwork can be expensive on wide, scrolling maps. Compare only
+        # for sampled diagnostics and never use the result to change a track.
+        age = frame_at - self._yellow_diagnostic_at.get(state, -math.inf)
+        if 0 <= age < 1.:
+            return None
+        self._yellow_diagnostic_at[state] = frame_at
+        score, offset = None, None
+        canvas_check = "no_inner_box" if box is None else "no_wz_canvas"
+        if box is not None and geometry is not None:
+            x, y, width, height = box
+            crop = frame[y:y+height, x:x+width]
+            background = geometry.grays[0]
+            if crop.shape[:2] == background.shape:
+                score = opaque_canvas_score(crop, background, geometry.opaque, geometry.scale)
+                if score is None:
+                    canvas_check = "full_canvas_unscorable"
+                else:
+                    canvas_check = "full_canvas_match" if score >= .82 else "full_canvas_low_score"
+            elif all(a <= b for a, b in zip(crop.shape[:2], background.shape)):
+                for artwork in geometry.grays:
+                    match = match_opaque_viewport(crop, artwork, geometry.opaque, geometry.scale)
+                    if match is not None:
+                        score, offset = match
+                        break
+                canvas_check = "viewport_match" if offset is not None else "viewport_unverified"
+            else:
+                canvas_check = "canvas_size_mismatch"
+        return dict(details, state=state, inner_box=box, canvas_check=canvas_check, canvas_score=score,
+                    canvas_offset=offset, native_scale=self.effective_minimap_scale,
+                    minimap_scale=geometry.scale if geometry else self.effective_minimap_scale,
+                    yellow=observation.is_detected, world_valid=world is not None,
+                    yellow_subpixel=observation.subpixel_pos, yellow_confidence=observation.yellow_confidence)
+
     def process(self, frame, frame_at, direction=0, *, render=True, visual_frame=None):
         total = time.perf_counter_ns()
         self.timing.current = {}
@@ -321,6 +371,7 @@ class PlayerLocator:
             nameplate_diagnostics=copy.deepcopy(self.detector.last_nameplate_diagnostics),
             yellow_subpixel=copy.deepcopy(getattr(tr,'subpixel_pos',None)),
             world_context=copy.deepcopy(self.context),
+            yellow_diagnostic=self._yellow_diagnostic(frame, frame_at, tr, geometry, world),
             registered_minimap_world=world if tr.registered_full_canvas else None,
             camera_diagnostics=dict(flow_offset=tuple(self.detector._player_background_motion.offset),
                 flow_epoch=self.detector._player_background_motion.epoch,

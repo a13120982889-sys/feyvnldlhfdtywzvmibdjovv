@@ -44,3 +44,59 @@ class StandaloneMinimapScaleTests(TestCase):
         observation, native_geometry = locator._observe_minimap(frame, 1.8)
         self.assertIs(observation, missing)
         self.assertEqual(native_geometry.scale, 1.)
+
+    def test_forest_diagnostic_distinguishes_box_mask_and_outline_failures(self):
+        settings = locator_settings("010006110")
+        self.assertTrue(settings["yellow_diagnostics"])
+        self.assertFalse(locator_settings("010004134")["yellow_diagnostics"])
+        locator = PlayerLocator(None, settings)
+        tracker = locator.tracker
+        tracker.find_minimap_inner_box = Mock(return_value=None)
+        frame = np.full((160, 200, 3), 140, dtype=np.uint8)
+
+        missing = tracker.detect(frame)
+        self.assertEqual(locator._yellow_diagnostic(frame, 1., missing, None, None)["state"], "inner_box_missing")
+        self.assertIsNone(locator._yellow_diagnostic(frame, 1.2, missing, None, None))
+        self.assertIsNotNone(locator._yellow_diagnostic(frame, 2.1, missing, None, None))
+
+        tracker.set_manual_inner_box((12, 24, 90, 80))
+        empty = tracker.detect(frame)
+        trace = locator._yellow_diagnostic(frame, 2.2, empty, None, None)
+        self.assertEqual((trace["state"], trace["inner_box"], trace["mask_px"]),
+                         ("hsv_empty", (12, 24, 90, 80), 0))
+
+        # Solid yellow passes HSV and connected components but lacks the core density and outline.
+        frame[58:63, 45:50] = (0, 255, 255)
+        rejected = tracker.detect(frame)
+        trace = locator._yellow_diagnostic(frame, 2.3, rejected, None, None)
+        self.assertEqual((trace["state"], trace["mask_px"], trace["outlined_candidates"]),
+                         ("outline_rejected", 25, 0))
+        self.assertEqual(trace["reject"], {"density": 1})
+
+    def test_forest_diagnostic_preserves_yellow_selection_and_reports_tie(self):
+        locator = PlayerLocator(None, locator_settings(10006110))
+        tracker = locator.tracker
+        tracker.set_manual_inner_box((12, 24, 90, 80))
+        frame = np.full((160, 200, 3), 140, dtype=np.uint8)
+        cv2.circle(frame, (48, 64), 4, (24, 24, 24), -1)
+        cv2.circle(frame, (48, 64), 2, (0, 255, 255), -1)
+
+        detected = tracker.detect(frame)
+        trace = locator._yellow_diagnostic(frame, 3., detected, None, None)
+        self.assertEqual((trace["state"], trace["outlined_candidates"], trace["yellow_subpixel"]),
+                         ("yellow_found_world_missing", 1, (36., 40.)))
+        tracker.yellow_diagnostics_enabled = False
+        plain = tracker.detect(frame)
+        self.assertEqual((plain.is_detected, plain.subpixel_pos, plain.yellow_confidence),
+                         (detected.is_detected, detected.subpixel_pos, detected.yellow_confidence))
+        self.assertIsNone(plain.yellow_diagnostic)
+        self.assertIsNone(locator._yellow_diagnostic(frame, 3., plain, None, None))
+
+        tracker.yellow_diagnostics_enabled = True
+        cv2.circle(frame, (73, 64), 4, (24, 24, 24), -1)
+        cv2.circle(frame, (73, 64), 2, (0, 255, 255), -1)
+        undecided = tracker.detect(frame)
+        trace = locator._yellow_diagnostic(frame, 3.2, undecided, None, None)
+        self.assertFalse(undecided.is_detected)
+        self.assertEqual((trace["state"], trace["outlined_candidates"], trace["candidate_scores"]),
+                         ("outline_ambiguous", 2, [1., 1.]))

@@ -168,19 +168,54 @@ class CaptureFreshnessTests(TestCase):
         fixture._io_lock = Lock()
         fixture._observe_input_frame = Mock()
         fixture._rate_tick = Mock()
-        fixture._maybe_crop = lambda frame: frame
+        fixture._maybe_crop = lambda frame: frame[:2]
         fixture._perf_tick = Mock()
+        fixture._reported_frame_shapes = None
+        working = np.ones((2, 3, 3), np.uint8)
 
         def fit(frame):
+            self.assertEqual(frame.shape, (2, 4, 3))
             clock.now += 0.12
-            return frame
+            return working
 
         fixture._fit = fit
-        with patch.object(frame_source, "time", capture_clock):
-            self.assertIs(fixture.grab(), decoded)
-        self.assertEqual(fixture.frame_timing(), (4, 45.0, 145.0, "video"))
-        self.assertEqual(fixture.captured_perf_ns, 45_000_000_000)
-        self.assertGreater(clock.now, fixture.frame_timing()[1])
+        with patch.object(frame_source, "time", capture_clock), patch.object(frame_source, "_LOG") as log:
+            self.assertIs(fixture.grab(), working)
+            self.assertEqual(fixture.frame_timing(), (4, 45.0, 145.0, "video"))
+            self.assertEqual(fixture.captured_perf_ns, 45_000_000_000)
+            self.assertGreater(clock.now, fixture.frame_timing()[1])
+            self.assertIs(fixture.grab(), working)
+            log.assert_called_once_with(
+                "采集卡帧尺寸：epoch=4 raw_shape=(3, 4, 3) crop_shape=(2, 4, 3) working_shape=(2, 3, 3)")
+
+
+    def test_visual_crop_confirms_bounds_and_invalidates_moved_window(self):
+        fixture = frame_source.CaptureCardSource.__new__(frame_source.CaptureCardSource)
+        fixture.visual_crop = True
+        fixture._visual_crop_lock = Lock()
+        fixture._reset_visual_crop()
+        fixture.stream_epoch = 4
+        frame = np.arange(12 * 16 * 3, dtype=np.uint16).reshape((12, 16, 3))
+        clock = SimpleNamespace(now=45.0)
+        first = (1, 2, 8, 6)
+        moved = (4, 3, 8, 6)
+        with (patch.object(frame_source.time, "monotonic", side_effect=lambda: clock.now),
+              patch("vision_module.game_client_crop.locate_game_client",
+                    side_effect=[first, first, moved, moved]),
+              patch.object(frame_source, "_LOG")):
+            self.assertIsNone(fixture._maybe_crop(frame))
+            self.assertIsNone(fixture._crop_rect)
+            clock.now += .4
+            np.testing.assert_array_equal(fixture._maybe_crop(frame), frame[2:8, 1:9])
+            self.assertEqual(fixture._crop_rect, first)
+            self.assertEqual(fixture.stream_epoch, 4)
+            clock.now += .4
+            self.assertIsNone(fixture._maybe_crop(frame))
+            self.assertIsNone(fixture._crop_rect)
+            self.assertEqual(fixture.stream_epoch, 5)
+            clock.now += .4
+            np.testing.assert_array_equal(fixture._maybe_crop(frame), frame[3:9, 4:12])
+            self.assertEqual(fixture._crop_rect, moved)
 
 
 class CaptureConsumerTests(TestCase):

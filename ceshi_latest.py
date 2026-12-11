@@ -2432,6 +2432,7 @@ def load_config():
         "input_backend": "driver",       # ★ 2026-10-17：虚拟 HID 已整体移除，默认本机驱动
     "frame_source": "capture_card",
     "capture_auto_crop": True,
+    "capture_visual_crop": False,
         # HID 盒子（客户自备）：插在游戏机上、与脚本机同一局域网。
         # 没有盒子就保持 input_backend=driver，一个网络包都不会发。
         "hidbox_ip": "",
@@ -3701,6 +3702,17 @@ class KeyCtrl:
         return True
 
     def _click_via_input(self, hwnd, x, y):
+        active_source = Capture._frame_source
+        source = getattr(active_source, "inner", active_source)
+        kind = getattr(source, "kind", None)
+        visual_crop = kind == "capture_card" and getattr(source, "visual_crop", False)
+        rect = getattr(source, "_crop_rect", None)
+        visual_info = source.info() if visual_crop else None
+        if visual_crop:
+            capture_issue = getattr(active_source, "capture_issue", None)
+            if (rect is None or visual_info.get("signal_status") != "video"
+                    or (capture_issue is not None and capture_issue())):
+                return False
         if self._im.mode == "esp32" and Capture.using_frame_source():
             target_res = getattr(self, "_esp32_target_res", None)
             if target_res is None:
@@ -3708,15 +3720,11 @@ class KeyCtrl:
             width, height = target_res
             fx = x / (Capture.REF_CLIENT_W - 1)
             fy = y / (Capture.REF_CLIENT_H - 1)
-            source = Capture._frame_source
-            source = getattr(source, "inner", source)
-            kind = getattr(source, "kind", None)
             crop = getattr(source, "crop_frac", None)
             if kind == "vnc" and source.raw_size() == (Capture.REF_CLIENT_W, Capture.REF_CLIENT_H):
                 crop = None
             if crop is None and kind == "capture_card":
-                rect = getattr(source, "_crop_rect", None)
-                raw_size = source.raw_size() if rect else None
+                raw_size = visual_info.get("raw") if visual_crop else (source.raw_size() if rect else None)
                 if raw_size and min(raw_size) >= 8:
                     raw_width, raw_height = raw_size
                     left, top, crop_width, crop_height = rect
@@ -3726,6 +3734,8 @@ class KeyCtrl:
                     bottom = max(top + 8, min(top + crop_height, raw_height))
                     crop = (left / raw_width, top / raw_height,
                             right / raw_width, bottom / raw_height)
+            if visual_crop and (crop is None or source._crop_rect != rect):
+                return False
             if crop:
                 left, top, right, bottom = crop
                 fx = left + fx * (right - left)
@@ -4777,6 +4787,11 @@ class DetectionThread(threading.Thread):
         }
         self._error_count = 0
         self._dot_sample_at = 0.0
+        self._health_observation = None
+
+    def health_observation(self):
+        with self._lock:
+            return self._health_observation
 
     def stop(self):
         self._stop_event.set()
@@ -4787,6 +4802,8 @@ class DetectionThread(threading.Thread):
             try:
                 dot_sample_at = time.monotonic()
                 frame = Capture.begin_detection_tick()
+                latest_sample = getattr(Capture._frame_source, "wait_for_new_sample", None)
+                sample = latest_sample(None, timeout=0.) if frame is not None and latest_sample is not None else None
                 try:
                     if frame is None and Capture.using_frame_source():
                         dot_res, kill_res, hp_res, mp_res = (False, None, 0.0, None), False, -1, -1
@@ -4800,6 +4817,10 @@ class DetectionThread(threading.Thread):
                 with self._lock:
                     if frame is None or frame is not last_frame:
                         self._dot_sample_at = dot_sample_at
+                    self._health_observation = None
+                    if (sample is not None and sample.frame is frame and hp_res >= 0
+                            and (hp_res > 0 or mp_res > 0)):
+                        self._health_observation = sample.epoch, sample.sequence, sample.captured_mono, hp_res
                     self._result = {
                         'dot': dot_res,
                         'kill': kill_res,
@@ -5934,6 +5955,7 @@ class AutoBot:
     def set_vision(self, v):
         """App 每 tick 注入最新视觉结果（玩家状态 + 怪物框）。"""
         self._vision = v
+        self._review_role_position(v)
         if not (self.run and self.smart_monster and self.vision_enabled and self.attack_pattern == "group"):
             self._logged_group_player_status = None
             return
@@ -5954,6 +5976,148 @@ class AutoBot:
             if status != "confirmed" or previous == "estimated":
                 detail = self._role_estimate_log_detail(v or {}, player, previous, status, used_extension)
             self._log_combat_sample(f"人物状态 {previous or '-'}→{status}", player, count, detail=detail)
+
+    def _review_role_position(self, vision):
+        if not (self.run and self.vision_enabled and vision):
+            self._finish_role_loss(time.monotonic(), None, "capture_unavailable")
+            self._combat_review_role = self._combat_review_position = None
+            self._finish_combat_wait(time.monotonic(), "capture_unavailable")
+            return
+        captured = vision.get("capture_ts", vision.get("frame_ts", 0.))
+        if not 0 <= time.time() - captured <= .25:
+            return
+        timing = vision.get("timing") or {}
+        now = time.monotonic()
+        stamp = timing.get("captured_mono") or now
+        scope = vision.get("map_id"), timing.get("capture_epoch")
+        player = vision.get("player")
+        status = self._combat_player_status(player)
+        source = getattr(player, "prediction_source", "") or "-"
+        current = scope, status, source
+        previous = getattr(self, "_combat_review_role", None)
+        if previous is not None and previous[0] != scope:
+            self._finish_role_loss(now, player, "capture_scope_changed")
+            self._combat_review_position = None
+            previous = None
+        self._combat_review_role = current
+        if status == "confirmed":
+            x, y, width, height = player.bbox
+            world = vision.get("minimap_world_sample")
+            world = world[1:3] if world is not None and 0 <= stamp - world[0] <= .25 else None
+            self._combat_review_position = (stamp, (x + width * .5, y + height), world)
+        previous_status = previous[1] if previous is not None else "-"
+        diagnostic = vision.get("role_estimate_diagnostic")
+        reason = vision.get("role_estimate_result") or getattr(diagnostic, "reason", None) or "-"
+        if status == "lost" and previous_status != "lost":
+            sequence = getattr(self, "_combat_review_loss_sequence", 0) + 1
+            self._combat_review_loss_sequence = sequence
+            position = getattr(self, "_combat_review_position", None)
+            self._combat_review_loss = sequence, stamp, scope[0], position
+            self._log_combat_sample("定位复盘 event=lost_start", player, None,
+                                    detail=(f" episode_id={sequence} map={scope[0] or '-'} mode={self.attack_pattern}"
+                                            f" capture_mono_s={stamp:.6f} from_status={previous_status}"
+                                            f" cause={reason}{self._review_position_text(position, stamp)}"))
+        elif previous_status == "lost" and status != "lost":
+            self._finish_role_loss(stamp, player, "visual_reacquired" if status == "confirmed" else "estimated")
+        if current != previous and (status == "estimated" or previous_status == "estimated"):
+            previous_source = previous[2] if previous is not None else "-"
+            self._log_combat_sample("定位复盘 event=estimate_transition", player, None,
+                                    detail=(f" map={scope[0] or '-'} mode={self.attack_pattern} capture_mono_s={stamp:.6f}"
+                                            f" from_status={previous_status} to_status={status}"
+                                            f" from_source={previous_source} estimate_source={source} cause={reason}"))
+
+    @staticmethod
+    def _review_position_text(position, stamp):
+        def point(values):
+            return ",".join(f"{value:.1f}" for value in values) if values is not None else "-"
+
+        last_at, screen, world = position if position is not None else (None, None, None)
+        age = round(max(0., stamp - last_at) * 1000) if last_at is not None else "-"
+        return (f" last_confirmed_screen={point(screen)} last_confirmed_world={point(world)}"
+                f" last_confirmed_age_ms={age}")
+
+    def _finish_role_loss(self, stamp, player, reason):
+        loss = getattr(self, "_combat_review_loss", None)
+        if loss is None:
+            return
+        self._combat_review_loss = None
+        sequence, start, map_id, position = loss
+        self._log_combat_sample("定位复盘 event=lost_end", player, None,
+                                detail=(f" episode_id={sequence} map={map_id or '-'} mode={self.attack_pattern}"
+                                        f" start_mono_s={start:.6f} capture_mono_s={stamp:.6f}"
+                                        f" duration_ms={round(max(0., stamp - start) * 1000)} end_reason={reason}"
+                                        f"{self._review_position_text(position, stamp)}"))
+
+    def _review_health(self, observation):
+        if observation is None:
+            return
+        epoch, frame, stamp, hp = observation
+        previous = getattr(self, "_combat_review_health", None)
+        if previous is not None and epoch == previous[0] and frame == previous[1]:
+            return
+        self._combat_review_health = observation
+        if previous is None or epoch != previous[0] or not 0 < stamp - previous[2] <= .35 or hp >= previous[3]:
+            return
+        self._combat_review_last_hp_drop = epoch, stamp
+        self._log_combat_sample("战斗复盘 event=hp_drop", self._vision_player(), None,
+                                detail=(f" hp_before={previous[3]} hp_after={hp} sample_mono_s={stamp:.6f}"
+                                        f" hp_frame={frame} hp_epoch={epoch} knockback=unknown"))
+
+    def _review_combat_wait(self, result):
+        event = result.get("event")
+        hint, count = getattr(self, "_combat_review_wait_hint", (None, None))
+        blockers = {"smart_hold", "smart_wait_role", "smart_turn", "smart_burst", "smart_wait",
+                    "buff_cast", "human_idle", "blind_hold", "blind_skip_vertical", "jump_wait_position",
+                    "partial_position_loss", "climb_wait_combat", "vision_stale"}
+        now = time.monotonic()
+        if event not in blockers and not (event == "smart_attack" and hint == "tap_cooldown"):
+            self._finish_combat_wait(now, event or "no_wait")
+            return
+        vision = self._vision or {}
+        timing = vision.get("timing") or {}
+        stamp = vision.get("capture_ts", vision.get("frame_ts", 0.))
+        visible = None
+        if ("monsters" in vision and not vision.get("provisional_role_frame")
+                and 0 <= time.time() - stamp <= .25):
+            visible = sum(not self._is_pred(mob) for mob in vision["monsters"])
+        last_drop = getattr(self, "_combat_review_last_hp_drop", None)
+        hp_at = (last_drop[1] if last_drop is not None and last_drop[0] == timing.get("capture_epoch")
+                 and 0 <= now - last_drop[1] <= 1.25 else None)
+        blocker = hint or event
+        wait = getattr(self, "_combat_review_wait", None)
+        if wait is not None and (blocker != wait["blocker"] or event != wait["event"]):
+            self._finish_combat_wait(now, "blocker_changed")
+            wait = None
+        if wait is None:
+            if not (visible or count or hp_at is not None):
+                return
+            wait = self._combat_review_wait = {
+                "blocker": blocker, "event": event, "start": now, "visible": visible,
+                "count": count, "hp_at": hp_at, "long": False, "map": vision.get("map_id")}
+        if visible is not None:
+            wait["visible"] = max(wait["visible"] or 0, visible)
+        if count is not None:
+            wait["count"] = max(wait["count"] or 0, count)
+        if hp_at is not None:
+            wait["hp_at"] = hp_at
+        if now - wait["start"] >= 1.0 and not wait["long"]:
+            wait["long"] = True
+            self._emit_combat_wait("wait_long", wait, now, "ongoing")
+
+    def _finish_combat_wait(self, now, reason):
+        wait = getattr(self, "_combat_review_wait", None)
+        self._combat_review_wait = None
+        if wait is not None and now - wait["start"] >= .20:
+            self._emit_combat_wait("wait_end", wait, now, reason)
+
+    def _emit_combat_wait(self, event, wait, now, reason):
+        hp_age = round((now - wait["hp_at"]) * 1000) if wait["hp_at"] is not None else "-"
+        visible = "-" if wait["visible"] is None else wait["visible"]
+        self._log_combat_sample(f"战斗复盘 event={event}", self._vision_player(), wait["count"],
+                                detail=(f" blocker={wait['blocker']} decision={wait['event']} map={wait['map'] or '-'}"
+                                        f" mode={self.attack_pattern} start_mono_s={wait['start']:.6f}"
+                                        f" end_mono_s={now:.6f} duration_ms={round((now - wait['start']) * 1000)}"
+                                        f" visible_boxes={visible} last_hp_drop_ms={hp_age} end_reason={reason}"))
 
     def _role_estimate_log_detail(self, vision, player, previous, status, used_extension):
         diagnostic = vision.get("role_estimate_diagnostic")
@@ -6714,9 +6878,12 @@ class AutoBot:
             self._smart_verified_turn = self._VerifiedTurn(
                 side, sent_at, now, frame_ts, vision.get("map_id"),
                 self._turn_screen_feet(player), self._turn_world_position(vision, now))
+        proof = "pose" if self._strong_turn_pose(player) == side else "ack_hold"
+        scope = self._vision or {}
+        self._combat_review_turn_proof = (side, sent_at, frame_ts, proof, scope.get("map_id"),
+                                          (scope.get("timing") or {}).get("capture_epoch"))
         trace = self._smart_turn_trace
         if trace is not None:
-            proof = "pose" if self._strong_turn_pose(player) == side else "ack_hold"
             self._finish_turn_trace(
                 "facing_confirmed", verified=True,
                 detail=(f" capture_ts={frame_ts:.6f} matched_ack={int(trace.ack_at == sent_at)}"
@@ -6736,6 +6903,8 @@ class AutoBot:
         return pose_confirms and abs(feet[0] - turn.feet[0]) <= 12 and abs(feet[1] - turn.feet[1]) <= 8
 
     def _log_directional_wait(self, blocker, now, player, live_count=None, *, detail=""):
+        if blocker != "turn_target_retained":
+            self._combat_review_wait_hint = blocker, live_count
         if self.attack_pattern != "normal":
             return
         if now < self._directional_wait_log_at.get(blocker, float("-inf")):
@@ -7547,6 +7716,24 @@ class AutoBot:
                     detail += " stationary_jitter=1"
         if self.attack_pattern == "normal" and not symmetric:
             detail += f" round_gate_ms={round((self._smart_burst_until - now) * 1000)}"
+        vision = self._vision or {}
+        scope = vision.get("map_id"), (vision.get("timing") or {}).get("capture_epoch")
+        ack_side, ack_at = self.kc.last_direction_press()
+        turn = getattr(self, "_combat_review_turn_proof", None)
+        proof, proof_age = "unknown", "-"
+        if symmetric:
+            proof = "not_required"
+        elif turn is not None and turn[:2] == (self._smart_attack_face, ack_at) and ack_side == turn[0] and turn[4:] == scope:
+            proof, proof_age = turn[3], round((time.time() - turn[2]) * 1000)
+        center = getattr(player, "nameplate_center_x", None)
+        box = getattr(player, "bbox", None)
+        if center is None and box is not None:
+            center = box[0] + box[2] * .5
+        target_dx = "-" if center is None else f"{target_x - center:.1f}"
+        detail += (f" attack_face={self._smart_attack_face or '-'} visual_face={getattr(player, 'face', None) or '-'}"
+                   f" pose_status={getattr(player, 'pose_status', '') or '-'}"
+                   f" face_score={getattr(player, 'face_score', 0.):.3f} face_margin={getattr(player, 'face_margin', 0.):.3f}"
+                   f" ack_side={ack_side or '-'} turn_proof={proof} turn_proof_age_ms={proof_age} target_dx={target_dx}")
         self._log_combat_sample(f"提交攻击 {submitted} 次 key={attack_key.upper()} mode={mode} "
                                 f"group_sticky={int(sticky)}{detail} death_count={death_count} "
                                 f"death_overlap={death_overlap} target_xy={target_x:.1f},{target_y:.1f}", player, live_count)
@@ -7763,6 +7950,9 @@ class AutoBot:
                 if (fresh_vote and now >= self._smart_tap_t
                         and self._submit_symmetric_repeat(now, targets[0], player, live_count, group_packet, evidence)):
                     return {"event": "smart_attack"}
+                blocker = ("symmetric_fresh_vote" if not fresh_vote else "symmetric_cast_cooldown"
+                           if now < self._smart_tap_t else "symmetric_submit_rejected")
+                self._combat_review_wait_hint = blocker, live_count
                 return {"event": "smart_hold"}
         if not role_confirmed:
             if self.attack_pattern == "group":
@@ -7776,10 +7966,12 @@ class AutoBot:
                     self._log_combat_sample("人物确认超时，原地等待", player, None)
                 self.kc.release("left")
                 self.kc.release("right")
+                self._combat_review_wait_hint = "role_timeout", None
                 return {"event": "smart_wait_role"}
             if burst_active:
                 self._pause_smart_turn(now, reason="role_unconfirmed_during_burst")
                 self._discard_smart_released_turn("role_unconfirmed_during_burst")
+                self._combat_review_wait_hint = "role_unconfirmed_during_burst", None
                 return {"event": "smart_burst"}
             if role_wait_deadline is None:
                 self._discard_smart_released_turn("role_unconfirmed_without_wait")
@@ -7793,6 +7985,7 @@ class AutoBot:
             if self._try_directional_world_repeat(now, wall_now, player, vision):
                 return {"event": "smart_attack"}
             self._pause_smart_turn(now, reason="role_unconfirmed")
+            self._combat_review_wait_hint = "role_unconfirmed", None
             if self.attack_pattern == "normal":
                 diagnostic = vision.get("role_estimate_diagnostic")
                 released = self._smart_released_turn
@@ -7827,6 +8020,7 @@ class AutoBot:
             if eligible is None or (self._group_observation_required(vision) and evidence_packet is None):
                 if self._smart_active or burst_active:
                     self._pause_smart_turn(now, reason="group_observation_unavailable")
+                    self._combat_review_wait_hint = "group_observation_unavailable", None
                     return {"event": "smart_hold"}
                 return None
             if evidence_packet is not None:
@@ -7871,9 +8065,11 @@ class AutoBot:
                 self._log_directional_wait(blocker, now, player, 0, detail=f" nearby_count={len(alive)}")
             if self._smart_active and not 0 <= age <= .25:
                 self._pause_smart_turn(now, reason="target_stale_frame")
+                self._combat_review_wait_hint = "target_stale_frame", 0
                 return {"event": "smart_hold"}
             if now < self._smart_symmetric_turn_until:
                 self._pause_smart_turn(now, reason="symmetric_cast_hold")
+                self._combat_review_wait_hint = "symmetric_cast_hold", 0
                 self._smart_missed = 0
                 self._smart_miss_frame_ts = max(self._smart_miss_frame_ts, stamp)
                 return {"event": "smart_hold"}
@@ -8014,6 +8210,7 @@ class AutoBot:
                     and self._group_box_matches(group_evidence.live[0][1:5], eligible[0][1:5])
                     and self._submit_symmetric_repeat(now, eligible[0], player, 1, group_packet, "single_bridge")):
                 return {"event": "smart_attack"}
+            self._combat_review_wait_hint = "group_fallback_waiting", len(eligible)
             return {"event": "smart_hold"}
 
         # ★ 换目标（或刚从框外进来）时把攻击间隔清零 -> 第一下**立刻**打，不等上一只的间隔
@@ -8079,6 +8276,7 @@ class AutoBot:
                     self._group_review_started_at = now
                 if now - self._group_review_started_at < .18:
                     self._pause_smart_turn(now, reason="group_review_pending")
+                    self._combat_review_wait_hint = "group_review_pending", len(eligible)
                     return {"event": "smart_hold"}
 
             if symmetric_group:
@@ -8106,6 +8304,7 @@ class AutoBot:
                 if group_mode:
                     evidence_stamp = evidence_packet["capture_ts"] if evidence_packet is not None else stamp
                     if not 0 <= time.time() - evidence_stamp <= .25:
+                        self._combat_review_wait_hint = "group_evidence_stale", len(eligible)
                         return {"event": "smart_hold"}
                 self._submit_smart_attack(now, target, player, group_key, len(eligible),
                                           symmetric=symmetric_group, sticky=group_debounced, packet=evidence_packet)
@@ -8299,6 +8498,11 @@ class AutoBot:
         return True  # 问题3修复：启动成功
 
     def stop(self):
+        now = time.monotonic()
+        self._finish_role_loss(now, self._vision_player(), "stopped")
+        self._finish_combat_wait(now, "stopped")
+        self._combat_review_role = self._combat_review_position = None
+        self._combat_review_health = self._combat_review_last_hp_drop = self._combat_review_turn_proof = None
         self.run = False; self.st = self.IDLE; self.sub_st = None
         self._smart_active = False; self._smart_target_x = None
         self._smart_role_wait_deadline = None
@@ -8663,7 +8867,10 @@ class AutoBot:
         if trace_directions:
             self.kc._group_direction_trace = directions
         try:
+            self._combat_review_wait_hint = None, None
             result = self._update_impl()
+            if self.run and self.vision_enabled:
+                self._review_combat_wait(result)
             if directions:
                 player = self._vision_player()
                 mobs = (self._group_mobs_in_box(player.bbox)
@@ -8692,6 +8899,9 @@ class AutoBot:
         if self._detection_thread is not None and self._detection_thread.is_alive():
             (dot_ok, dot_pos, dot_conf, dot_img,
              kill_detected, hp_result, mp_result, self._dot_sample_at) = self._detection_thread.get_all_results(with_dot_time=True)
+            observe_health = getattr(self._detection_thread, "health_observation", None)
+            if self.run and observe_health is not None:
+                self._review_health(observe_health())
         else:
             # 线程未运行时只做最轻量的黄点检测，击杀/血蓝等线程恢复
             try:
@@ -9886,6 +10096,7 @@ class AutoBot:
         self._route_recovery_log_after = 0.0
 
     def _log_route_recovery_wait(self, now, player, reason):
+        self._combat_review_wait_hint = f"route_recovery_{reason}", None
         if now >= self._route_recovery_log_after:
             self._route_recovery_log_after = now + 1.5
             self._log_combat_sample("遮挡脱困等待", player, None, detail=f" blocker={reason}")
@@ -13425,8 +13636,11 @@ class App:
         ModernButton(_crow2, text="清除框选",
                      command=lambda: self._clear_capture_crop(None, "capture_crop", "采集卡"),
                      bg_color=Theme.SURFACE, fg_color=Theme.TEXT2).pack(side="left", padx=(0, 8))
-        tk.Label(_crow2, text="只显示框内（游戏机不用装任何程序）", bg=Theme.BG,
-                 fg=Theme.TEXT2, font=("Microsoft YaHei", 8)).pack(side="left")
+        self.capture_visual_crop_var = tk.BooleanVar(value=bool(self.cfg.get("capture_visual_crop")))
+        tk.Checkbutton(_crow2, text="自动框选游戏画面", variable=self.capture_visual_crop_var,
+                       command=self._toggle_capture_visual_crop, bg=Theme.BG, fg=Theme.TEXT,
+                       activebackground=Theme.BG, activeforeground=Theme.TEXT,
+                       selectcolor=Theme.SURFACE, font=("Microsoft YaHei", 9)).pack(side="left")
         # --- 显示游戏画面 ---
         self._sf1_vrow = tk.Frame(sf1, bg=Theme.BG)
         self._sf1_vrow.pack(fill="x", padx=8, pady=(2, 2))
@@ -13939,9 +14153,11 @@ class App:
 
     def _game_view_frame(self):
         source = self._frame_source
+        state, _ = self._capture_status(source)
+        if state == "crop_searching":
+            return getattr(getattr(source, "inner", source), "_last_raw", None)
         if not self._capture_has_frame(source):
             return None
-        state, _ = self._capture_status(source)
         if state in ("hdcp", "no_signal", "blank"):
             raw = getattr(getattr(source, "inner", source), "_last_raw", None)
             return raw if raw is not None else source.grab()
@@ -14088,7 +14304,7 @@ class App:
         def check():
             if self._capture_closing or source is not self._frame_source or self._game_view is not None:
                 return
-            if self._capture_has_frame(source):
+            if self._game_view_frame() is not None:
                 self._toggle_game_view()
             elif time.monotonic() < deadline:
                 self.root.after(200, check)
@@ -14173,14 +14389,42 @@ class App:
         except Exception:
             pass
 
+    def _capture_crop_settings(self):
+        from vision_module.frame_source import parse_crop_frac
+        visual_crop = bool(self.cfg.get("capture_visual_crop"))
+        crop_frac = None if visual_crop else parse_crop_frac(self.cfg.get("capture_crop"))
+        return {"visual_crop": visual_crop, "crop_frac": crop_frac,
+                "crop_to_window": bool(self.cfg.get("capture_auto_crop", True)) and not (visual_crop or crop_frac)}
+
     def _apply_capture_crop(self):
         source = self._frame_source
         if source is None:
             return
-        from vision_module.frame_source import parse_crop_frac
         card = getattr(source, "inner", source)
-        card.crop_frac = parse_crop_frac(self.cfg.get("capture_crop"))
-        card.crop_to_window = bool(self.cfg.get("capture_auto_crop", True)) and not card.crop_frac
+        settings = self._capture_crop_settings()
+        setter = getattr(card, "set_crop_mode", None)
+        if setter is not None:
+            setter(**settings)
+        else:
+            card.crop_frac = settings["crop_frac"]
+            card.crop_to_window = settings["crop_to_window"]
+
+    def _set_capture_visual_crop(self, enabled):
+        self.cfg["capture_visual_crop"] = enabled
+        variable = getattr(self, "capture_visual_crop_var", None)
+        if variable is not None:
+            variable.set(enabled)
+
+    def _toggle_capture_visual_crop(self):
+        enabled = bool(self.capture_visual_crop_var.get())
+        self._set_capture_visual_crop(enabled)
+        self._apply_capture_crop()
+        save_config(self.cfg)
+        if enabled:
+            self.log("已开启自动框选游戏画面，正在通过采集画面定位窗口。")
+        else:
+            self.log("已关闭自动框选游戏画面。")
+        self._update_conn_status()
 
     # ---------- 框选游戏画面 ----------
     def _pick_capture_crop(self, key="capture_crop", label="采集卡"):
@@ -14253,6 +14497,8 @@ class App:
             fx0, fy0 = x0 / float(dw), y0 / float(dh)
             fx1, fy1 = x1 / float(dw), y1 / float(dh)
             self.cfg[key] = [round(fx0, 4), round(fy0, 4), round(fx1, 4), round(fy1, 4)]
+            if key == "capture_crop":
+                self._set_capture_visual_crop(False)
             try:
                 save_config(self.cfg)
             except Exception:
@@ -14274,9 +14520,11 @@ class App:
 
     def _clear_capture_crop(self, top, key="capture_crop", label="采集卡"):
         try:
-            self.cfg.pop(key, None)
+            self.cfg[key] = None
+            if key == "capture_crop":
+                self._set_capture_visual_crop(False)
             save_config(self.cfg)
-            self.log("✂️ 已清除%s框选（恢复整屏）" % label)
+            self.log("✂️ 已清除%s框选" % label)
         except Exception:
             pass
         try:
@@ -18345,9 +18593,7 @@ class App:
             "kind": "capture_card", "index": index, "backend": backend,
             **self._capture_mode_settings(),
             "rect_provider": getattr(self.bot.kc, "query_rect", None),
-            "crop_to_window": bool(self.cfg.get("capture_auto_crop", True))
-                              and not self.cfg.get("capture_crop"),
-            "crop_frac": self.cfg.get("capture_crop"),
+            **self._capture_crop_settings(),
             "fast_resize": bool(self.cfg.get("capture_fast_resize", True)),
         }
 
@@ -18995,10 +19241,15 @@ class App:
             return "no_signal", "采集卡已连接，HDMI 无信号"
         if signal == "blank":
             return "blank", "HDMI 当前为黑屏"
+        if signal == "crop_searching":
+            return "crop_searching", "正在自动寻找游戏窗口"
         if signal == "awaiting" or not self._capture_has_frame(source):
             if not getattr(source, "opened", False):
                 return "offline", "采集卡暂未就绪"
             return "awaiting", "等待 HDMI 画面"
+        card = getattr(source, "inner", source)
+        if getattr(card, "visual_crop", False):
+            return "video", "采集画面正常 · 已自动框选"
         return "video", "采集画面正常"
 
     def _source_ready(self, source):
@@ -19727,7 +19978,7 @@ class App:
                     self.bot.st = self.bot.CRUISE
                     self.bot._enter_nav_horiz()
                 message = {"frozen": "采集画面持续无变化", "no_signal": "HDMI 无信号",
-                           "blank": "HDMI 当前为黑屏"}.get(
+                           "blank": "HDMI 当前为黑屏", "crop_searching": "正在自动寻找游戏窗口"}.get(
                     reason, "等待新的 HDMI 画面")
                 self.log(f"{message}，已暂停操作。")
             self.bot._nav_pause_freeze()

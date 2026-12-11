@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import json
 import math
 from pathlib import Path
 import time
@@ -78,6 +79,7 @@ def locator_settings(map_id):
                 minimap_scale_fallbacks=(.975, .991),
                 world_screen_scale=1., world_screen_scale_auto=True, base_speed=150., speed_percent=100.,
                 excluded_rois=[], feature_identity_policy="balanced", yellow_algorithm="outlined",
+                yellow_diagnostics=str(map_id).lstrip("0") == "10006110",
                 flow_resize_mode="two_stage")
 
 
@@ -924,6 +926,10 @@ class StandaloneRoleTracker:
         visual_frame = cv2.LUT(frame, _DIM_NAME_TABLE) if gamma == _DIM_NAME_GAMMA else None
         _, packet = locator.process(frame, now + self.clock_offset, direction=direction, render=False,
                                     visual_frame=visual_frame)
+        yellow_diagnostic = packet.get("yellow_diagnostic")
+        if yellow_diagnostic is not None:
+            details = json.dumps(yellow_diagnostic, ensure_ascii=False, separators=(",", ":"))
+            self.log(f"[小地图黄点诊断] map={map_id} state={yellow_diagnostic['state']} trace={details}")
         detector = locator.detector
         part = next((row for row in detector.player_parts if row[0] == "nametag_full"), None)
         tag = part[1] if part else None

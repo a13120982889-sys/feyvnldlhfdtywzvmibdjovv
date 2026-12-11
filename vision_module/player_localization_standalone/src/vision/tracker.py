@@ -6,7 +6,7 @@ tracker.py - 小地图识别与角色定位追踪引擎
 
 import time
 import math
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass, field
 from typing import Optional, Tuple, List, Dict, Any
 import numpy as np
@@ -32,6 +32,7 @@ class TrackerResult:
     yellow_edge_clipped: bool = False
     yellow_visible_directions: int = 0
     registered_full_canvas: bool = False
+    yellow_diagnostic: Optional[Dict[str, Any]] = None
 
 
 class MinimapTracker:
@@ -55,6 +56,7 @@ class MinimapTracker:
         self.enable_template_tracking = enable_template_tracking
         self.yellow_candidate_sizes = set(self.DEFAULT_YELLOW_CANDIDATE_SIZES)
         self.yellow_dot_algorithm = "legacy"
+        self.yellow_diagnostics_enabled = False
         self.position_history: deque = deque(maxlen=history_length)
 
         # 缓存的小地图内部平台矩形区域 (x_rel, y_rel, w, h)
@@ -181,22 +183,28 @@ class MinimapTracker:
         return best
 
     @staticmethod
-    def _outlined_yellow_candidate(inner_map, hsv, labels, stats, centroids):
+    def _outlined_yellow_candidate(inner_map, hsv, labels, stats, centroids, diagnostic=None):
         """Confirm yellow cores by visible dark-ring and brightness-recovery rays.
 
         Radial distances scale with the core. No cropped patches or historical
         position gate: a teleport must be measurable in the very next frame.
         """
         candidates = []
+        rejected = Counter() if diagnostic is not None else None
+        best_ring = None
         height, width = inner_map.shape[:2]
         angles = np.arange(16) * (2 * np.pi / 16)
         radii = np.linspace(1.0, 1.85, 12)
         for label in range(1, len(stats)):
             x, y, w, h, area = map(int, stats[label])
             if not (3 <= w <= 24 and 3 <= h <= 24 and 8 <= area <= 500):
+                if rejected is not None:
+                    rejected["size_or_area"] += 1
                 continue
             density = area / float(w * h)
             if not .45 <= density <= .98:
+                if rejected is not None:
+                    rejected["density"] += 1
                 continue
             component = labels[y:y+h, x:x+w] == label
             symmetry = 1 - .5 * (np.mean(component != component[:, ::-1]) +
@@ -207,9 +215,13 @@ class MinimapTracker:
             if edge_clipped:
                 geometry = MinimapTracker._edge_yellow_core_geometry(component, x, y, width, height)
                 if geometry is None:
+                    if rejected is not None:
+                        rejected["edge_geometry"] += 1
                     continue
                 symmetry, cx, cy, rx, ry = geometry
             elif min(w, h) < 4 or min(w, h) / max(w, h) < .65 or symmetry < .65:
+                if rejected is not None:
+                    rejected["shape"] += 1
                 continue
             core_v = float(np.median(hsv[y:y+h, x:x+w, 2][component]))
             px = np.rint(cx + np.cos(angles)[:, None] * rx * radii).astype(int)
@@ -221,6 +233,8 @@ class MinimapTracker:
             visible = inside.all(axis=1)
             visible_count = int(visible.sum())
             if visible_count < 5:
+                if rejected is not None:
+                    rejected["visible_rays"] += 1
                 continue
             # Clipping is indexing safety only. Out-of-image samples NEVER count
             # as dark or bright evidence (no synthetic padding/mirrored pixels).
@@ -246,6 +260,8 @@ class MinimapTracker:
             recovery_visible = outer_inside.any(axis=1) & visible
             recovery_count = int(recovery_visible.sum())
             if recovery_count < 3:
+                if rejected is not None:
+                    rejected["visible_recovery_rays"] += 1
                 continue
             outer_values = hsv[np.clip(oy, 0, height-1), np.clip(ox, 0, width-1), 2].astype(float)
             outer_v = np.where(outer_inside, outer_values, -np.inf).max(axis=1)
@@ -256,13 +272,21 @@ class MinimapTracker:
             dark_ratio = float(valid.sum()) / visible_count
             recovery_ratio = float(recovery.sum()) / recovery_count
             score = .50 * dark_ratio + .30 * recovery_ratio + .20 * symmetry
+            if diagnostic is not None and (best_ring is None or score > best_ring["score"]):
+                best_ring = dict(score=float(score), box=(x, y, w, h), symmetry=float(symmetry),
+                                 dark_ratio=dark_ratio, recovery_ratio=recovery_ratio,
+                                 visible_rays=visible_count, visible_recovery_rays=recovery_count)
             if (valid.sum() < math.ceil(.625 * visible_count)
                     or recovery.sum() < math.ceil(.25 * recovery_count)
                     or score < .68):
+                if rejected is not None:
+                    rejected["dark_or_recovery_score"] += 1
                 continue
             observed_sectors = sum(visible[i:i+4].any() for i in (0,4,8,12))
             dark_sectors = sum(valid[i:i+4].any() for i in (0,4,8,12))
             if dark_sectors < min(3,observed_sectors):
+                if rejected is not None:
+                    rejected["dark_sectors"] += 1
                 continue
             # On an interior dot, recovery must span at least 135 degrees.
             # A yellow patch on a dark background next to ONE wall otherwise
@@ -270,12 +294,19 @@ class MinimapTracker:
             # supply opposite rays; keep their measured visible-side checks.
             if visible_count >= 12 and not any(
                     (recovery & np.roll(recovery,shift)).any() for shift in (6,7,8)):
+                if rejected is not None:
+                    rejected["recovery_span"] += 1
                 continue
             candidates.append(dict(cx=float(np.clip(cx, 0, width-1)), cy=float(np.clip(cy, 0, height-1)),
                                    score=float(score), box=(x, y, w, h),
                                    edge_clipped=edge_clipped, visible_directions=visible_count))
         candidates.sort(key=lambda c: c['score'], reverse=True)
-        if len(candidates) > 1 and candidates[0]['score'] - candidates[1]['score'] < .04:
+        ambiguous = len(candidates) > 1 and candidates[0]['score'] - candidates[1]['score'] < .04
+        if diagnostic is not None:
+            diagnostic.update(outlined_candidates=len(candidates), reject=dict(rejected), best_ring=best_ring,
+                              candidate_scores=[round(c["score"], 3) for c in candidates[:2]],
+                              ambiguous=ambiguous)
+        if ambiguous:
             return None
         return candidates[0] if candidates else None
 
@@ -1163,6 +1194,8 @@ class MinimapTracker:
         """
         now = time.perf_counter()
         res = TrackerResult(timestamp=now, yellow_algorithm=self.yellow_dot_algorithm)
+        diagnostic = {} if self.yellow_diagnostics_enabled else None
+        res.yellow_diagnostic = diagnostic
 
         if full_game_frame is None or full_game_frame.size == 0:
             return res
@@ -1174,6 +1207,8 @@ class MinimapTracker:
         sx, sy = 0, 0
 
         roi_img = full_game_frame[sy:sy+sh, sx:sx+sw]
+        if diagnostic is not None:
+            diagnostic.update(search_box=(sx, sy, sw, sh), expected_canvas=self.expected_canvas_size)
         if roi_img.size == 0:
             return res
 
@@ -1265,6 +1300,10 @@ class MinimapTracker:
 
         inner_map = roi_img[by:by+bh, bx:bx+bw]
         res.inner_box = (sx + bx, sy + by, bw, bh)
+        if diagnostic is not None:
+            diagnostic.update(raw_inner_box=self.cached_inner_box, manual_box=self._manual_inner_box_locked,
+                              box_confirmations=self._auto_box_stable_confirmations,
+                              box_background_misses=self._auto_box_background_misses)
 
         if inner_map.size == 0:
             return res
@@ -1280,8 +1319,14 @@ class MinimapTracker:
                            np.array([32, 255, 255], np.uint8))
         num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(mask, connectivity=8)
         detected_xy = None
+        if diagnostic is not None:
+            components = stats[1:].tolist()
+            diagnostic.update(mask_px=sum(row[cv2.CC_STAT_AREA] for row in components),
+                              components=num_labels-1,
+                              largest_components=sorted(components, key=lambda row: row[cv2.CC_STAT_AREA],
+                                                        reverse=True)[:3])
         if self.yellow_dot_algorithm == "outlined":
-            candidate = self._outlined_yellow_candidate(inner_map, hsv, labels, stats, centroids)
+            candidate = self._outlined_yellow_candidate(inner_map, hsv, labels, stats, centroids, diagnostic)
             if candidate is not None:
                 detected_xy = (candidate['cx'], candidate['cy'])
                 res.yellow_confidence = candidate['score']

@@ -985,7 +985,7 @@ class CaptureCardSource(FrameSource):
     def __init__(self, index=0, target_w=TARGET_W, target_h=TARGET_H, normalize=True,
                  fourcc=None, width=1920, height=1080, fps=60, backend=None,
                  crop_to_window=True, window_titles=GAME_WINDOW_TITLES, rect_provider=None,
-                 crop_frac=None, fast_resize=True):
+                 crop_frac=None, fast_resize=True, visual_crop=False):
         super().__init__(target_w, target_h, normalize)
         # ★★★ 2026-10-10（用户要求）：采集卡拿到的整屏画面里**只保留游戏窗口**那部分。
         #   以前 grab() 直接把整屏交出去，脚本按 1366x768 标定的坐标去认小地图/血蓝就会全错。
@@ -1002,6 +1002,7 @@ class CaptureCardSource(FrameSource):
         self.crop_frac = parse_crop_frac(crop_frac)
         self._last_raw = None
         self._last_game_frame = None
+        self._reported_frame_shapes = None
         self._signal_snapshot = (0.0, "awaiting", None)
         self._next_signal_check = 0.0
         self.stream_epoch = 0
@@ -1012,6 +1013,12 @@ class CaptureCardSource(FrameSource):
         self._crop_rect = None
         self._crop_find_t = 0.0
         self._crop_logged = ""
+        self.visual_crop = bool(visual_crop)
+        self._visual_crop_lock = threading.Lock()
+        self._visual_input_shape = None
+        self._visual_pending_rect = None
+        self._visual_last_seen = 0.
+        self._visual_next_probe = 0.
         self._want_index = int(index)      # 用户指定的序号（自动换号时用来打日志）
         self.index = int(index)
         self.fourcc = fourcc
@@ -1416,10 +1423,13 @@ class CaptureCardSource(FrameSource):
         at, status, size = self._signal_snapshot
         if not at or time.monotonic() - at > 1.25:
             status = "awaiting"
+        if status == "video" and self.visual_crop and self._crop_rect is None:
+            status = "crop_searching"
         messages = {"hdcp": "HDMI 输入显示 HDCP 保护提示",
                     "no_signal": "采集卡已连接，HDMI 无信号",
                     "blank": "HDMI 当前为黑屏",
                     "awaiting": "尚未收到新画面帧",
+                    "crop_searching": "正在识别游戏画面的边界",
                     "video": "已收到采集画面"}
         return {"kind": self.kind, "name": self.name, "raw": size,
                 "target": (self.target_w, self.target_h), "error": self._last_error,
@@ -1452,13 +1462,21 @@ class CaptureCardSource(FrameSource):
             self._rate_tick(f)
             if epoch != self.stream_epoch:
                 return None
+            raw_shape = f.shape
             f = self._maybe_crop(f)
+            if f is None or epoch != self.stream_epoch:
+                return None
             self._last_game_frame = f
             out = self._fit(f)
             self._frame_timing = (epoch, captured_mono, captured_at, signal)
             self.captured_perf_ns = captured_perf_ns
             try:
                 self._perf_tick(_t_read, time.perf_counter() - _t_read0 - _t_read)
+                if out is not None:
+                    shapes = epoch, raw_shape, f.shape, out.shape
+                    if shapes != self._reported_frame_shapes:
+                        self._reported_frame_shapes = shapes
+                        _LOG("采集卡帧尺寸：epoch=%d raw_shape=%s crop_shape=%s working_shape=%s" % shapes)
             except Exception:
                 pass
             return out
@@ -1482,6 +1500,72 @@ class CaptureCardSource(FrameSource):
         self._signal_snapshot = (0.0, "awaiting", None)
         self._next_signal_check = 0.0
         self._last_raw = self._last_game_frame = None
+        if getattr(self, "visual_crop", False):
+            self._reset_visual_crop()
+
+    def _reset_visual_crop(self):
+        self._crop_rect = None
+        self._visual_input_shape = None
+        self._visual_pending_rect = None
+        self._visual_last_seen = 0.
+        self._visual_next_probe = 0.
+
+    def set_crop_mode(self, *, visual_crop, crop_to_window, crop_frac):
+        visual_crop = bool(visual_crop)
+        mode = (visual_crop, bool(crop_to_window) and not visual_crop,
+                None if visual_crop else parse_crop_frac(crop_frac))
+        with self._visual_crop_lock:
+            if mode != (self.visual_crop, self.crop_to_window, self.crop_frac):
+                self.visual_crop, self.crop_to_window, self.crop_frac = mode
+                self._crop_find_t = 0.
+                self._invalidate_stream()
+                if not visual_crop:
+                    self._reset_visual_crop()
+
+    @staticmethod
+    def _same_client_rect(first, second):
+        return first is not None and second is not None and all(
+            abs(a - b) <= 2 for a, b in zip(first, second)
+        )
+
+    def _crop_visual_client(self, frame):
+        from .game_client_crop import locate_game_client
+
+        with self._visual_crop_lock:
+            now = time.monotonic()
+            if frame.shape[:2] != self._visual_input_shape:
+                if self._crop_rect is not None:
+                    self._invalidate_stream()
+                self._visual_input_shape = frame.shape[:2]
+                self._visual_pending_rect = None
+                self._visual_next_probe = 0.
+            if now >= self._visual_next_probe:
+                self._visual_next_probe = now + .35
+                candidate = locate_game_client(frame)
+                if self._same_client_rect(candidate, self._crop_rect):
+                    self._visual_last_seen = now
+                elif candidate is not None:
+                    if self._crop_rect is not None:
+                        # Existing samples use the old screen-to-game transform.
+                        self._invalidate_stream()
+                        self._visual_input_shape = frame.shape[:2]
+                        self._visual_next_probe = now + .35
+                    if self._same_client_rect(candidate, self._visual_pending_rect):
+                        self._crop_rect = candidate
+                        self._visual_last_seen = now
+                        self._visual_pending_rect = None
+                        _LOG("自动框选游戏画面：x=%d y=%d 宽=%d 高=%d" % candidate)
+                    else:
+                        self._visual_pending_rect = candidate
+                else:
+                    self._visual_pending_rect = None
+                    if self._crop_rect is not None and now - self._visual_last_seen > 1.:
+                        self._invalidate_stream()
+                        _LOG("自动框选：正在重新识别游戏画面")
+            if self._crop_rect is None:
+                return None
+            l, t, w, h = self._crop_rect
+            return frame[t:t + h, l:l + w]
 
     # ---------- 采集卡：实测帧率 + 自动降级（2026-10-22） ----------
 
@@ -1621,6 +1705,8 @@ class CaptureCardSource(FrameSource):
             self._last_raw = frame
         except Exception:
             pass
+        if getattr(self, "visual_crop", False):
+            return self._crop_visual_client(frame)
         if self.crop_frac and not self.crop_to_window:
             # 只按框选区域裁（连窗口查找都不做，最省）
             try:
@@ -2256,7 +2342,8 @@ def make_source(cfg):
                                  window_titles=cfg.get("window_titles") or GAME_WINDOW_TITLES,
                                  rect_provider=cfg.get("rect_provider"),
                                  crop_frac=cfg.get("crop_frac"),
-                                 fast_resize=bool(cfg.get("fast_resize", True)))
+                                 fast_resize=bool(cfg.get("fast_resize", True)),
+                                 visual_crop=bool(cfg.get("visual_crop", False)))
         return LatestFrameHub(base, reader_fps=0.0)
     if kind in ("net", "net_stream", "stream"):
         base = NetStreamSource(cfg.get("host", "127.0.0.1"), int(cfg.get("port", 47654)),

@@ -74,6 +74,97 @@ class CombatLoggingTests(unittest.TestCase):
         self.assertIn("world_550_eligible=0 world_550_used=1", exits[0])
         self.assertEqual(sum("confirmed→estimated" in line for line in messages), 1)
 
+    def test_role_review_pairs_loss_and_records_last_confirmed_location(self):
+        sim = Simulation(4112)
+        bot = sim.bot
+        bot.set_attack_pattern("normal", .1, .2)
+        bot.vision_enabled = True
+        messages = []
+        bot.log = messages.append
+        player = SimpleNamespace(locked=True, bbox=(10, 20, 30, 40))
+        held = SimpleNamespace(locked=True, predicted=True, prediction_source="held")
+        flow = SimpleNamespace(locked=True, predicted=True, prediction_source="flow")
+
+        def publish(sequence, owner, *, span=0):
+            sim.advance(span)
+            stamp = sim.clock.now
+            bot.set_vision({"capture_ts": stamp, "map_id": "tomb",
+                            "timing": {"captured_mono": stamp, "capture_epoch": 3, "capture_sequence": sequence},
+                            "minimap_world_sample": (stamp, 120, 250), "player": owner})
+
+        publish(1, player)
+        publish(2, held, span=.04)
+        publish(3, flow, span=.05)
+        publish(4, None, span=.20)
+        publish(4, None, span=.06)
+        publish(5, None, span=.10)
+        publish(6, player, span=.16)
+
+        starts = [row for row in messages if "event=lost_start" in row]
+        ends = [row for row in messages if "event=lost_end" in row]
+        self.assertEqual(len(starts), 1)
+        self.assertEqual(len(ends), 1)
+        self.assertIn("episode_id=1", starts[0])
+        self.assertIn("last_confirmed_screen=25.0,60.0 last_confirmed_world=120.0,250.0", starts[0])
+        self.assertIn("duration_ms=320 end_reason=visual_reacquired", ends[0])
+        self.assertTrue(any("from_source=held estimate_source=flow" in row for row in messages))
+
+    def test_health_review_deduplicates_producer_frames_and_ignores_old_scopes(self):
+        sim = Simulation(4112)
+        bot = sim.bot
+        messages = []
+        bot.log = messages.append
+        start = sim.clock.now
+        bot._review_health((1, 4, start, 100))
+        bot._review_health((1, 4, start, 10))
+        bot._review_health((1, 6, start + .11, 97))
+        bot._review_health((1, 6, start + .11, 97))
+        bot._review_health((2, 7, start + .22, 94))
+        bot._review_health((2, 8, start + .90, 90))
+
+        drops = [row for row in messages if "event=hp_drop" in row]
+        self.assertEqual(len(drops), 1)
+        self.assertIn("hp_before=100 hp_after=97", drops[0])
+        self.assertIn("hp_frame=6 hp_epoch=1 knockback=unknown", drops[0])
+
+    def test_wait_review_records_specific_blocker_and_long_interval_once(self):
+        sim = Simulation(4112)
+        bot = sim.bot
+        messages = []
+        bot.log = messages.append
+        bot._vision = {"capture_ts": sim.clock.now, "monsters": sim.mob_boxes(42), "map_id": "tomb"}
+        bot._combat_review_wait_hint = "role_unconfirmed", None
+        bot._review_combat_wait({"event": "smart_hold"})
+        sim.advance(1.1)
+        bot._review_combat_wait({"event": "smart_hold"})
+        sim.advance(.3)
+        bot._review_combat_wait({"event": "smart_hold"})
+        bot._review_combat_wait({"event": "smart_attack"})
+
+        self.assertEqual(len(messages), 2)
+        self.assertIn("event=wait_long", messages[0])
+        self.assertIn("blocker=role_unconfirmed decision=smart_hold", messages[0])
+        self.assertIn("duration_ms=1100 visible_boxes=1", messages[0])
+        self.assertIn("event=wait_end", messages[1])
+        self.assertIn("duration_ms=1400", messages[1])
+
+    def test_submitted_attack_distinguishes_visual_proof_from_ack_hold(self):
+        for matched_pose in (True, False):
+            with self.subTest(matched_pose=matched_pose):
+                sim = Simulation(4112)
+                bot = sim.bot
+                bot.set_attack_pattern("normal", .1, .2)
+                bot.SMART_ATTACK_TIMES = 1
+                messages = []
+                bot.log = messages.append
+                sim.observe("left" if sim.side == "right" else "right", sim.sign * 42)
+                sim.observe(sim.side if matched_pose else None, sim.sign * 42, span=.16)
+                attack = next(row for row in messages if "提交攻击" in row)
+                expected = "pose" if matched_pose else "ack_hold"
+                self.assertIn(f"attack_face={sim.side}", attack)
+                self.assertIn(f"visual_face={sim.side if matched_pose else '-'}", attack)
+                self.assertIn(f"turn_proof={expected}", attack)
+
     def test_tomb_trace_keeps_aligned_boxes_and_limits_each_reason(self):
         sim = Simulation(4150)
         bot = sim.bot
