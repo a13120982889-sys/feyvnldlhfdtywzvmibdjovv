@@ -822,15 +822,15 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         bot = sim.bot
         bot.SMART_TURN_HOLD_MIN = bot.SMART_TURN_HOLD_MAX = .08
 
-        for sequence, elapsed in enumerate((.03, .13, .23, .33, .43, .53, .63, .83, .95, 1.05, 1.20), start=2):
+        for sequence, elapsed in enumerate((.03, .13, .23, .33, .43, .53, .63, .83, .95, 1.05, 1.13), start=2):
             self._observe_group_keyframe(sim, cast_at, elapsed, sequence, -46)
         self.assertEqual(sim.keys.direction_presses, [])
         self.assertEqual(pressed, ["s"])
 
-        self._observe_group_keyframe(sim, cast_at, 1.33, 13, -46)
+        self._observe_group_keyframe(sim, cast_at, 1.15, 13, -46)
         self.assertEqual(sim.keys.direction_presses, ["left"])
         self.assertEqual(pressed, ["s"])
-        self._observe_group_keyframe(sim, cast_at, 1.43, 14, -46, face="left")
+        self._observe_group_keyframe(sim, cast_at, 1.25, 14, -46, face="left")
         self.assertEqual(pressed, ["s", bot.akey])
 
     def _symmetric_group_route(self, *, gap=.60, hold=.35):
@@ -906,7 +906,7 @@ class CombatHandoffSimulationTest(unittest.TestCase):
                 sim, pressed, cast_at = self._start_symmetric_group_on_route(gap=0.)
                 logs = []
                 sim.bot.log = logs.append
-                self._observe_group_keyframe(sim, cast_at, .21, 2, target)
+                self._observe_group_keyframe(sim, cast_at, .21, 2, target, face="left")
                 self.assertEqual(pressed, ["s", "s"])
                 self.assertEqual(sum("evidence=single_bridge" in row for row in logs), 1)
 
@@ -923,7 +923,7 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         for outcome in ("used capture", "different scope", "cleared", "dying"):
             with self.subTest(outcome=outcome):
                 sim, pressed, cast_at = self._start_symmetric_group_on_route(gap=0.)
-                self._observe_group_keyframe(sim, cast_at, .21, 2, 42)
+                self._observe_group_keyframe(sim, cast_at, .21, 2, 42, face="left")
                 self.assertEqual(pressed, ["s", "s"])
                 if outcome == "cleared":
                     self._observe_group_keyframe(sim, cast_at, .32, 3, None)
@@ -933,18 +933,17 @@ class CombatHandoffSimulationTest(unittest.TestCase):
                     same_capture=outcome == "used capture",
                     scope=("tomb-i", 2 if outcome == "different scope" else 1),
                     dying=42 if outcome == "dying" else (),
+                    face="left" if outcome in ("different scope", "cleared") else "right",
                 )
                 self.assertEqual(pressed, ["s", "s"])
                 self.assertEqual(sim.keys.direction_presses, [])
 
     def test_single_bridge_fallback_still_waits_for_role_to_recover(self):
         sim, pressed, cast_at = self._start_symmetric_group_on_route(gap=0.)
-        self._observe_group_keyframe(sim, cast_at, .21, 2, 42)
+        self._observe_group_keyframe(sim, cast_at, .21, 2, 42, face="left")
         self._observe_group_keyframe(sim, cast_at, .30, 3, None, owner_state="missing")
-        for sequence, elapsed in enumerate((.43, .60), start=4):
-            self._observe_group_keyframe(sim, cast_at, elapsed, sequence, 42)
-            self.assertEqual(pressed, ["s", "s"])
-        self._observe_group_keyframe(sim, cast_at, .71, 6, 42)
+        self.assertEqual(pressed, ["s", "s"])
+        self._observe_group_keyframe(sim, cast_at, .43, 4, 42)
         self.assertEqual(pressed, ["s", "s", sim.bot.akey])
         self.assertEqual(sim.keys.direction_presses, [])
 
@@ -955,15 +954,54 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         self._observe_group_keyframe(sim, cast_at, .56, 2, -46)
         self.assertEqual(pressed, ["s", "s"])
 
-        for sequence, elapsed in enumerate((.98, 1.12, 1.26), start=3):
+        for sequence, elapsed in enumerate((.98, 1.12), start=3):
             self._observe_group_keyframe(sim, cast_at, elapsed, sequence, -46)
             self.assertEqual(sim.keys.direction_presses, [])
             self.assertEqual(pressed, ["s", "s"])
-        self._observe_group_keyframe(sim, cast_at, 1.40, 6, -46)
+        self._observe_group_keyframe(sim, cast_at, 1.28, 5, -46)
         self.assertEqual(sim.keys.direction_presses, ["left"])
         self.assertEqual(pressed, ["s", "s"])
-        self._observe_group_keyframe(sim, cast_at, 1.50, 7, -46, face="left")
+        self._observe_group_keyframe(sim, cast_at, 1.39, 6, -46, face="left")
         self.assertEqual(pressed, ["s", "s", bot.akey])
+
+    def test_group_in_place_single_fallback_attacks_on_first_ready_frame(self):
+        sim, pressed, cast_at = self._start_symmetric_group_on_route(gap=0.)
+        self._observe_group_keyframe(sim, cast_at, .21, 2, 42)
+        self.assertEqual(pressed, ["s", sim.bot.akey])
+        self.assertEqual(sim.keys.direction_presses, [])
+
+    def test_group_single_fallback_preserves_requested_and_released_turn(self):
+        for released in (False, True):
+            with self.subTest(released=released):
+                sim, pressed, cast_at = self._start_symmetric_group_on_route(gap=0., hold=.08)
+                bot = sim.bot
+                bot.SMART_TURN_HOLD_MIN = bot.SMART_TURN_HOLD_MAX = .08
+                logs = []
+                bot.log = logs.append
+                for sequence, elapsed in enumerate((.21, .33, .44, .55), start=2):
+                    self._observe_group_keyframe(sim, cast_at, elapsed, sequence, -46)
+
+                request = bot._smart_turn_request
+                request_id = bot._smart_turn_trace.request_id
+                self.assertIsNotNone(request)
+                if released:
+                    sim.advance(.09)
+                    bot._pause_smart_turn(sim.clock.now, reason="role_unconfirmed")
+                    self.assertTrue(bot._smart_released_turn[2])
+                else:
+                    result = self._observe_group_keyframe(
+                        sim, cast_at, .61, 7, -46, previous_empty=(6, .59))
+                    self.assertEqual(result["event"], "smart_turn")
+                    self.assertEqual(bot._symmetric_evidence.singles, 1)
+                    self.assertIs(bot._smart_turn_request, request)
+
+                result = self._observe_group_keyframe(
+                    sim, cast_at, .66, 9, -46, previous_empty=(8, .635), face="left")
+                self.assertEqual(bot._symmetric_evidence.singles, 1)
+                self.assertEqual(result["event"], "smart_attack")
+                self.assertEqual(pressed, ["s", "s", bot.akey])
+                self.assertEqual(sim.keys.direction_presses, ["left"])
+                self.assertTrue(any(f"request_id={request_id} event=verified" in line for line in logs))
 
     def test_smart_turn_same_side_retry_waits_300_ms_without_delaying_confirmation(self):
         sim = Simulation(9346)
@@ -1181,32 +1219,32 @@ class CombatHandoffSimulationTest(unittest.TestCase):
                 sim, pressed, cast_at = self._start_symmetric_group_on_route(gap=0., hold=.08)
                 bot = sim.bot
                 bot.SMART_TURN_HOLD_MIN = bot.SMART_TURN_HOLD_MAX = .08
-                for sequence, elapsed in enumerate((.03, .13, .23, .33, .44, .56, .72), start=2):
+                for sequence, elapsed in enumerate((.21, .33, .44, .55), start=2):
                     self._observe_group_keyframe(sim, cast_at, elapsed, sequence, -46)
                 self.assertEqual(sim.keys.direction_presses, ["left"])
                 self.assertEqual(pressed, ["s", "s"])
 
-                self._observe_group_keyframe(sim, cast_at, .74, 9, (-46, 42))
+                self._observe_group_keyframe(sim, cast_at, .57, 6, (-46, 42))
                 self.assertEqual(pressed, ["s", "s", "s"])
                 # The active facing can also change independently of the cancelled turn.
                 sim.keys.ack = (opposite, sim.clock.now)
-                for sequence, elapsed in enumerate((.84, .95, 1.05, 1.15, 1.25, 1.35, 1.45, 1.55, 1.63), start=10):
+                for sequence, elapsed in enumerate((.65, .75, .85, .95, 1.05, 1.15, 1.25, 1.35, 1.45), start=7):
                     self._observe_group_keyframe(sim, cast_at, elapsed, sequence, target, face=opposite)
                 self.assertEqual(sim.keys.direction_presses, ["left"])
-                self._observe_group_keyframe(sim, cast_at, 1.65, 19, target, face=opposite)
+                self._observe_group_keyframe(sim, cast_at, 1.48, 16, target, face=opposite)
                 self.assertEqual(sim.keys.direction_presses, ["left", side])
 
     def test_completed_a_clears_turn_before_later_group_s(self):
         sim, pressed, cast_at = self._start_symmetric_group_on_route(gap=0., hold=.08)
         bot = sim.bot
         bot.SMART_TURN_HOLD_MIN = bot.SMART_TURN_HOLD_MAX = .08
-        for sequence, elapsed in enumerate((.03, .13, .23, .33, .44, .56, .72), start=2):
+        for sequence, elapsed in enumerate((.21, .33, .44, .55), start=2):
             self._observe_group_keyframe(sim, cast_at, elapsed, sequence, -46)
-        self._observe_group_keyframe(sim, cast_at, .82, 9, -46, face="left")
+        self._observe_group_keyframe(sim, cast_at, .66, 6, -46, face="left")
         self.assertEqual(pressed, ["s", "s", bot.akey])
-        self._observe_group_keyframe(sim, cast_at, 1.03, 10, (-46, 42), face="left")
+        self._observe_group_keyframe(sim, cast_at, .88, 7, (-46, 42), face="left")
         self.assertEqual(pressed, ["s", "s", bot.akey, "s"])
-        for sequence, elapsed in enumerate((1.10, 1.20, 1.31, 1.42, 1.53, 1.66, 1.78), start=11):
+        for sequence, elapsed in enumerate((.92, 1.02, 1.12, 1.20, 1.22), start=8):
             self._observe_group_keyframe(sim, cast_at, elapsed, sequence, 46, face="left")
         self.assertEqual(sim.keys.direction_presses, ["left", "right"])
 
@@ -1234,7 +1272,7 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         bot = sim.bot
         logs = []
         bot.log = logs.append
-        self._observe_group_keyframe(sim, cast_at, .71, 2, 68)
+        self._observe_group_keyframe(sim, cast_at, .71, 2, 68, face="left")
         self.assertEqual(pressed, ["s", "s"])
         self.assertFalse(bot._symmetric_evidence.armed)
         deadline = bot._smart_tap_t
@@ -1281,7 +1319,7 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         for label, options in cases:
             with self.subTest(label=label):
                 sim, pressed, cast_at = self._start_symmetric_group_on_route(gap=.5)
-                self._observe_group_keyframe(sim, cast_at, .76, 2, 68, observed_at=.71, same_capture=True)
+                self._observe_group_keyframe(sim, cast_at, .76, 2, 68, observed_at=.71, same_capture=True, face="left")
                 self.assertEqual(pressed, ["s", "s"])
                 self.assertFalse(sim.bot._symmetric_evidence.armed)
                 parameters = {"sequence": 3, "offsets": (-46, 42), **options}
@@ -1296,7 +1334,7 @@ class CombatHandoffSimulationTest(unittest.TestCase):
             with self.subTest(case=case):
                 sim, pressed, cast_at = self._start_symmetric_group_on_route(gap=.5)
                 bot = sim.bot
-                self._observe_group_keyframe(sim, cast_at, .76, 2, 68, observed_at=.71, same_capture=True)
+                self._observe_group_keyframe(sim, cast_at, .76, 2, 68, observed_at=.71, same_capture=True, face="left")
                 self.assertEqual(pressed, ["s", "s"])
                 self.assertFalse(bot._symmetric_evidence.armed)
 
@@ -1322,7 +1360,7 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         logs = []
         sim.bot.log = logs.append
         for sequence, (elapsed, targets) in enumerate(((.21, 68), (.43, (-46, 42)), (.65, 68)), start=2):
-            self._observe_group_keyframe(sim, cast_at, elapsed, sequence, targets)
+            self._observe_group_keyframe(sim, cast_at, elapsed, sequence, targets, face="left")
         self.assertEqual(pressed, ["s", "s", "s", "s"])
         self.assertEqual(sum("evidence=single_bridge" in row for row in logs), 2)
 
@@ -1334,7 +1372,7 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         sim, pressed, cast_at = self._start_symmetric_group_on_route(gap=0.)
         logs = []
         sim.bot.log = logs.append
-        self._observe_group_keyframe(sim, cast_at, .21, 2, 68)
+        self._observe_group_keyframe(sim, cast_at, .21, 2, 68, face="left")
         self.assertEqual(pressed, ["s", "s"])
         estimate = SimpleNamespace(bbox=None, predicted=True, locked=True,
                                    last_confirmed_bbox=sim.bot._vision["player"].bbox,
@@ -1345,7 +1383,7 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         self.assertEqual(pressed, ["s", "s", "s"])
         self.assertEqual(sum("evidence=world_estimate" in row for row in logs), 1)
 
-        self._observe_group_keyframe(sim, cast_at, .65, 4, 68)
+        self._observe_group_keyframe(sim, cast_at, .65, 4, 68, face="left")
         self.assertEqual(pressed, ["s", "s", "s"])
         self.assertEqual(sum("evidence=single_bridge" in row for row in logs), 1)
 
@@ -1466,9 +1504,9 @@ class CombatHandoffSimulationTest(unittest.TestCase):
     def test_regular_s_requires_single_monster_duration_and_distinct_keyframes_for_a(self):
         sim, pressed, cast_at = self._start_symmetric_group_on_route()
         for elapsed in (.04, .14, .24, .34, .44, .54, .64, .74):
-            self._observe_group_keyframe(sim, cast_at, elapsed, 2, 42, observed_at=.04, same_capture=True)
-        self._observe_group_keyframe(sim, cast_at, .78, 3, 42)
-        self._observe_group_keyframe(sim, cast_at, .82, 3, 42, observed_at=.78, same_capture=True)
+            self._observe_group_keyframe(sim, cast_at, elapsed, 2, 42, observed_at=.04, same_capture=True, face="left")
+        self._observe_group_keyframe(sim, cast_at, .78, 3, 42, face="left")
+        self._observe_group_keyframe(sim, cast_at, .82, 3, 42, observed_at=.78, same_capture=True, face="left")
         self.assertEqual(pressed, ["s", "s"])
 
         self.assertEqual(sim.bot._symmetric_evidence.singles, 1)
@@ -1500,12 +1538,13 @@ class CombatHandoffSimulationTest(unittest.TestCase):
                 self._observe_group_keyframe(sim, cast_at, .65, 2, (-46, 42))
                 self._observe_group_keyframe(sim, cast_at, .73, 3, None, owner_state="missing")
                 dying = -46 if target == 42 else 42
-                self._observe_group_keyframe(sim, cast_at, .82, 4, target, dying=dying)
+                self._observe_group_keyframe(sim, cast_at, .82, 4, target, dying=dying, face="left" if target == 42 else "right")
                 self.assertEqual(pressed, ["s", "s"])
                 self.assertFalse(sim.bot._symmetric_evidence.armed)
                 self.assertFalse(sim.bot._group_owner_is_stable(sim.clock.now))
                 for sequence, elapsed in enumerate((.92, 1.02, 1.12, 1.22, 1.32, 1.42, 1.53), start=5):
-                    self._observe_group_keyframe(sim, cast_at, elapsed, sequence, target)
+                    self._observe_group_keyframe(sim, cast_at, elapsed, sequence, target,
+                                                 face="left" if target == 42 else "right")
                     self.assertEqual(pressed, ["s", "s"])
                     self.assertEqual(sim.keys.direction_presses, [])
 
@@ -1589,7 +1628,7 @@ class CombatHandoffSimulationTest(unittest.TestCase):
                 logs = []
                 sim.bot.log = logs.append
                 if already_used:
-                    self._observe_group_keyframe(sim, cast_at, .21, 2, 42)
+                    self._observe_group_keyframe(sim, cast_at, .21, 2, 42, face="left")
                 self._observe_lost_stationary(sim, cast_at, .61, 3, 42, owner_age=.61)
                 self._observe_lost_stationary(sim, cast_at, .89, 4, 42, owner_age=.89)
                 self.assertEqual(pressed, ["s", "s"])
@@ -1610,7 +1649,7 @@ class CombatHandoffSimulationTest(unittest.TestCase):
                 box = sim.bot._vision["player"].bbox
                 owner = SimpleNamespace(bbox=None, predicted=True, locked=True, last_confirmed_bbox=box,
                                         prediction_source="world", predicted_feet=(sim.player_x, sim.player_y + 56),
-                                        world_prediction_age_s=.12)
+                                        world_prediction_age_s=.12, face="left", face_score=.94, face_margin=.22)
                 bot = sim.bot
                 bot._smart_burst_until = bot._smart_tap_t = cast_at + .08
                 self._observe_group_keyframe(sim, cast_at, .09, 2, (), owner=owner, owner_state="world",
@@ -1632,6 +1671,47 @@ class CombatHandoffSimulationTest(unittest.TestCase):
                     self.assertEqual(pressed, ["s", "s"])
                 else:
                     self.assertFalse(bot._symmetric_evidence.armed)
+                self.assertEqual(sim.keys.direction_presses, [])
+
+    def test_group_world_single_repeats_once_only_with_fresh_live_match_and_facing(self):
+        for outcome in ("matched", "cached pose", "stale", "dead", "opposite", "unmatched", "raw ack"):
+            with self.subTest(outcome=outcome):
+                sim, pressed, cast_at = self._start_symmetric_group_on_route(gap=0., hold=0.)
+                bot = sim.bot
+                logs = []
+                bot.log = logs.append
+                self._observe_group_keyframe(sim, cast_at, .21, 2, 42, face="left")
+                if outcome == "raw ack":
+                    sim.keys.ack = ("right", cast_at + .25)
+                self._observe_group_keyframe(sim, cast_at, .31, 3, (-46, 42),
+                                             face=None if outcome == "raw ack" else "right")
+                self.assertEqual(pressed, ["s", "s"])
+                estimated_face = {"raw ack": None, "cached pose": None, "opposite": "left"}.get(outcome, "right")
+                owner = SimpleNamespace(
+                    bbox=None, locked=True, predicted=True, prediction_source="world",
+                    last_confirmed_bbox=bot._vision["player"].bbox,
+                    predicted_feet=(sim.player_x, sim.player_y + 56), world_prediction_age_s=.13,
+                    face=estimated_face, face_score=.94, face_margin=.22,
+                )
+                result = self._observe_group_keyframe(
+                    sim, cast_at, .44, 4, 68 if outcome == "unmatched" else 46,
+                    observed_at=.15 if outcome == "stale" else None, same_capture=True,
+                    dying=46 if outcome == "dead" else (),
+                    owner=owner, owner_state="world", owner_age=.13,
+                )
+                can_cast = outcome in ("matched", "cached pose")
+                expected = ["s", "s", bot.akey] if can_cast else ["s", "s"]
+                self.assertEqual(pressed, expected)
+                self.assertEqual(result["event"], "smart_attack" if can_cast else "smart_hold")
+
+                if can_cast:
+                    self.assertEqual(bot._symmetric_evidence.matched, tuple(sim.mob_boxes(46)))
+                    owner.world_prediction_age_s = .36
+                    self._observe_group_keyframe(sim, cast_at, .67, 5, 46,
+                                                 owner=owner, owner_state="world", owner_age=.36)
+                    self.assertEqual(pressed, expected)
+                self.assertEqual(sum("evidence=group_world_single" in line for line in logs),
+                                 int(can_cast))
                 self.assertEqual(sim.keys.direction_presses, [])
 
     def test_world_estimate_after_nominal_limit_needs_extended_position_proof(self):
@@ -1686,7 +1766,7 @@ class CombatHandoffSimulationTest(unittest.TestCase):
     def test_post_s_one_empty_breaks_the_continuous_single_monster_vote(self):
         sim, pressed, cast_at = self._start_symmetric_group_on_route()
         for sequence, (elapsed, targets) in enumerate(((.41, 42), (.53, 42), (.69, None), (.82, 42)), start=2):
-            self._observe_group_keyframe(sim, cast_at, elapsed, sequence, targets)
+            self._observe_group_keyframe(sim, cast_at, elapsed, sequence, targets, face="left")
         self.assertEqual(pressed, ["s", "s"])
         self.assertEqual(sim.keys.direction_presses, [])
 
@@ -1880,12 +1960,12 @@ class CombatHandoffSimulationTest(unittest.TestCase):
 
     def test_post_s_confirmed_owner_resumes_patrol_when_fresh_observations_remain_empty(self):
         sim, pressed, cast_at = self._start_symmetric_group_on_route()
-        for elapsed in (.17, .46, .75, .82, .86, .90, .95):
+        for elapsed in (.17, .46, .75, .82):
             sim.observe("right", None, span=cast_at + elapsed - sim.clock.now, update_bot=True)
         self.assertEqual(pressed, ["s"])
         self.assertEqual(sim.keys.direction_presses, [])
 
-        for elapsed in (1.00, 1.04, 1.08, 1.12):
+        for elapsed in (.86, .90, .95, 1.00):
             result = sim.observe("right", None, span=cast_at + elapsed - sim.clock.now, update_bot=True)
             if result["event"] == "nav_horiz":
                 break
@@ -3465,10 +3545,10 @@ class CombatHandoffSimulationTest(unittest.TestCase):
                     return bot._smart_attack_tick()
 
                 self.assertEqual(evaluate(candidates[:1], True), {"event": "smart_hold"})
-                sim.advance(.16)
+                sim.advance(.07)
                 self.assertEqual(evaluate(candidates[:1], True), {"event": "smart_hold"})
                 self.assertEqual(pressed, [])
-                sim.advance(.01 if second_confirmed else .03)
+                sim.advance(.005 if second_confirmed else .02)
                 evaluate(candidates if second_confirmed else candidates[:1], not second_confirmed)
                 self.assertEqual(pressed, ["f3" if second_confirmed else bot.akey])
 

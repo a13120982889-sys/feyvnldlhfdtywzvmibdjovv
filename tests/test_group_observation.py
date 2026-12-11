@@ -307,7 +307,7 @@ class GroupObservationTests(TestCase):
         cases = (
             ("matching pixels", current_frame, state, scope, 15.03, (), True, 2, monsters),
             ("completely hidden", zero_frame, state, scope, 15.03, (), True, 2, ()),
-            ("one visible sprite", partial_frame, state, scope, 15.03, (), True, 2, ()),
+            ("one visible sprite", partial_frame, state, scope, 15.03, (), True, 2, (monsters[0],)),
             ("different capture scope", current_frame, state, (1, 2, 4, 1), 15.03, (), True, 0, ()),
             ("expired reference", current_frame, state, scope, 15.11, (), True, 0, ()),
             ("missing death observation", current_frame, state, scope, 15.03, (), False, 0, ()),
@@ -326,12 +326,15 @@ class GroupObservationTests(TestCase):
                 packet = panel._make_group_observation(
                     current_scope, "010004134", sample, role, (), None, (), recover_world_group=True,
                     confirmed_reference=(confirmed, source_frame))
-                self.assertEqual(detector.preview_skeletons.call_args.kwargs.get("world_confirmed", ()),
-                                 monsters if hints else ())
+                options = detector.preview_skeletons.call_args.kwargs
+                self.assertTrue(options["world_frame"])
+                self.assertEqual(options["world_dying"], dying if supported else None)
+                self.assertEqual(options["world_confirmed"], monsters if hints else ())
                 self.assertEqual(packet["continuity_count"], hints)
                 self.assertEqual(packet["live_mobs"], expected)
+                self.assertEqual(packet["world_rematched_mobs"], expected)
 
-    def test_single_confirmed_tomb_hint_requires_a_distinct_current_target(self):
+    def test_single_confirmed_tomb_hint_requires_current_pixels_or_a_distinct_target(self):
         owner = (240, 100, 40, 46)
         known = (.81, 168, 104, 32, 42)
         distinct = (.76, 318, 102, 37, 43)
@@ -342,6 +345,7 @@ class GroupObservationTests(TestCase):
         frame[102:145, 318:355] = rng.integers(10, 220, (43, 37, 3), dtype=np.uint8)
         previous = FrameSample(prior_frame, 11, 4, 41.91, 14.91, 14.91)
         sample = FrameSample(frame, 12, 4, 42., 15., 15.)
+        hidden_sample = replace(sample, frame=np.zeros_like(frame))
         scope = (1, 2, 4, 0)
         panel = VisionPanel.__new__(VisionPanel)
         panel.cfg = {}
@@ -356,21 +360,23 @@ class GroupObservationTests(TestCase):
                             estimate_diagnostic=RoleEstimateDiagnostic("world", minimap_delta_px=(0., 0.)))
 
         cases = (
-            ("hint alone", (), (), ()),
-            ("worker matched only the hint", (), (known,), ()),
-            ("target already in current frame", (known,), (known,), (known,)),
-            ("pixel rematch and a distinct target", (distinct,), (), (distinct, known)),
-            ("worker recovery and a distinct target", (distinct,), (known,), (distinct, known)),
+            ("hint alone with hidden sprite", hidden_sample, (), (), (), ()),
+            ("worker matched only the hidden hint", hidden_sample, (), (known,), (), ()),
+            ("lone sprite rechecked on current frame", sample, (), (), (known,), (known,)),
+            ("target already in current frame", sample, (known,), (known,), (known,), ()),
+            ("pixel rematch and a distinct target", sample, (distinct,), (), (distinct, known), (known,)),
+            ("worker recovery and a distinct target", sample, (distinct,), (known,), (distinct, known), ()),
         )
-        for name, candidates, recovered, expected in cases:
+        for name, current, candidates, recovered, expected, rematched in cases:
             with self.subTest(name=name), patch("vision_module.vision_panel.time.monotonic", return_value=15.03):
                 panel._nearby_mob.preview_skeletons.return_value = recovered
                 packet = panel._make_group_observation(
-                    scope, "010004134", sample, state, (), None, (), world_candidates=candidates,
+                    scope, "010004134", current, state, (), None, (), world_candidates=candidates,
                     recover_world_group=True, confirmed_reference=(confirmed, prior_frame))
                 self.assertEqual(panel._nearby_mob.preview_skeletons.call_args.kwargs["world_confirmed"], (known,))
                 self.assertEqual(packet["continuity_count"], 1)
                 self.assertCountEqual(packet["live_mobs"], expected)
+                self.assertCountEqual(packet["world_rematched_mobs"], rematched)
 
     def test_world_group_trace_compares_current_candidates_and_names_dropping_stage(self):
         sample = FrameSample(np.zeros((320, 640, 3), dtype=np.uint8), 12, 4, 42., 15., 15.)

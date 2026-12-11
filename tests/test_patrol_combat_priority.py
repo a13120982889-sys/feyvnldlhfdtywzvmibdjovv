@@ -22,7 +22,7 @@ class PatrolCombatPriorityTests(unittest.TestCase):
     def tick(self, *, seen=(), dead=(), offset=0., status="confirmed", in_packet=None, interval=.10,
              provisional=False, match_sequence=True, motion_position=(132, 116), death_supported=True,
              packet_available=True, regular_current=False, stop_source=None, stop_reason=None,
-             stop_visual_age=.12, stop_matches=True):
+             stop_visual_age=.12, stop_matches=True, y_offset=0):
         self.sim.advance(interval)
         now = self.sim.clock.now
         self.bot._dot_sample_at = now
@@ -36,7 +36,8 @@ class PatrolCombatPriorityTests(unittest.TestCase):
             predicted_feet=(self.sim.player_x, self.sim.player_y + 56) if status == "estimated" else None,
         ) if status != "lost" else None
         position = "held" if status == "estimated" else "confirmed"
-        rows = tuple(self.sim.mob_boxes(seen))
+        rows = tuple((score, x, y + y_offset, width, height)
+                     for score, x, y, width, height in self.sim.mob_boxes(seen))
         packet = {
             "scope": ("map", 7), "map_id": "map", "capture_epoch": 7,
             "capture_sequence": self.sequence if match_sequence else self.sequence - 1,
@@ -263,10 +264,11 @@ class PatrolCombatPriorityTests(unittest.TestCase):
                                            provisional=True, stop_source="world", stop_reason=reason),
                                  "route_bounds_return")
 
-    def test_owned_return_ignores_far_and_unconfirmed_close_boxes(self):
+    def test_owned_return_ignores_outside_box_and_unconfirmed_close_targets(self):
         self.start_return()
         goal = self.bot._patrol_return_goal
-        for options in ({"seen": 80}, {"seen": 30, "status": "estimated"}, {"seen": 30, "offset": .26},
+        for options in ({"seen": 80}, {"seen": 55, "y_offset": 41},
+                        {"seen": 30, "status": "estimated"}, {"seen": 30, "offset": .26},
                         {"seen": 30, "in_packet": ()}, {"seen": 30, "dead": 30},
                         {"seen": 30, "packet_available": False, "regular_current": True}):
             with self.subTest(options=options):
@@ -276,27 +278,31 @@ class PatrolCombatPriorityTests(unittest.TestCase):
                 self.assertEqual(self.keys.attacks, [])
         self.assertFalse(self.bot._smart_active)
 
-    def test_adjacent_combat_preserves_inner_destination_and_far_targets_do_not_extend_it(self):
+    def test_in_box_target_interrupts_latched_return_until_combat_clears(self):
         self.start_return()
         goal = self.bot._patrol_return_goal
-        self.assertEqual(self.tick(seen=(-62, 30)), "smart_turn")
-        self.assertEqual(self.bot._smart_target_x, self.sim.player_x + 30)
+        self.assertEqual(self.tick(seen=(-78, 62)), "smart_turn")
+        self.assertEqual(self.bot._smart_target_x, self.sim.player_x + 62)
+        self.assertEqual(self.keys.held, {"right"})
         self.assertEqual(self.bot._patrol_return_goal, goal)
-        self.assertEqual(self.tick(seen=(-62, 30), interval=.16), "smart_attack")
+        turn = self.bot._smart_turn_request
+        self.assertEqual(self.tick(seen=(-78, 62), interval=.06), "smart_turn")
+        self.assertIs(self.bot._smart_turn_request, turn)
+        self.assertEqual(self.tick(seen=(-78, 62), interval=.10), "smart_attack")
         self.assertEqual(len(self.keys.attacks), 1)
         for _ in range(11):
-            event = self.tick(seen=-62, motion_position=(126, 116))
+            event = self.tick(seen=-78, motion_position=(126, 116))
             self.assertEqual(self.bot._patrol_return_goal, goal)
             self.assertNotEqual(event, "smart_attack")
             if event == "route_bounds_return":
                 break
         else:
-            self.fail("An in-range but non-adjacent monster prevented resuming the return")
+            self.fail("An out-of-box monster prevented resuming the return")
         self.assertEqual(len(self.keys.attacks), 1)
         self.assertEqual(self.keys.held, {"left"})
-        self.assertEqual(self.tick(seen=-62, motion_position=(125, 116)), "route_bounds_wait_position")
+        self.assertEqual(self.tick(seen=-78, motion_position=(125, 116)), "route_bounds_wait_position")
         self.assertEqual(self.keys.held, set())
-        self.assertNotEqual(self.tick(seen=-62, motion_position=(125, 116)), "route_bounds_wait_position")
+        self.assertNotEqual(self.tick(seen=-78, motion_position=(125, 116)), "route_bounds_wait_position")
         self.assertIsNone(self.bot._patrol_return_goal)
 
     def test_estimated_fallback_cannot_use_an_unfiltered_previous_target_during_return(self):
@@ -322,12 +328,13 @@ class PatrolCombatPriorityTests(unittest.TestCase):
         self.assertEqual(self.keys.attacks, [])
         self.assertEqual(self.keys.held, set())
 
-    def test_symmetric_combat_during_return_counts_only_adjacent_boxes(self):
+    def test_symmetric_combat_during_return_counts_only_targets_in_visible_box(self):
         self.bot.set_attack_pattern("group", .10, .20)
         self.bot.set_group_attack_key("s", symmetric_key="s")
         self.start_return()
-        self.assertEqual(self.tick(seen=(-28, 29, 82)), "smart_attack")
-        self.assertEqual(self.bot._symmetric_evidence.live, tuple(self.sim.mob_boxes((-28, 29))))
+        self.assertEqual(self.tick(seen=(-58, 62, 82)), "smart_attack")
+        self.assertEqual(self.bot._symmetric_evidence.live, tuple(self.sim.mob_boxes((-58, 62))))
+        self.assertEqual(self.keys.held, set())
         self.assertEqual(len(self.keys.attacks), 1)
         self.assertIsNotNone(self.bot._patrol_return_goal)
 

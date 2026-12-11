@@ -26,8 +26,6 @@ TOMB_I = "010004134"
 TOMB_III = "010004136"
 _PREVIEW_INTERVAL = .30
 _GROUP_PREVIEW_WAIT = .075
-_WORLD_GROUP_PREVIEW_WAIT = .025
-_WORLD_GROUP_PREVIEW_RETRY_WAIT = .008
 _GROUP_PREVIEW_RETRY = .14
 _WORLD_GROUP_CONFIDENCE = .75
 _WORLD_GROUP_ANCHOR_IOU = .65
@@ -236,8 +234,6 @@ class _TombPreviewJob:
         self.detect = detect
         self.queued_at = time.perf_counter()
         self.started_at = self.completed_at = None
-        self.retry_waited = False
-        self.retry_timeout_at = None
 
     def __call__(self, scope, started, frame):
         self.started_at = time.perf_counter()
@@ -276,8 +272,9 @@ class NearbyMobDetector:
         self._tomb_group_detector = None
         self._preview_executor = None
         self._preview_pending = None
-        self._preview_pending_waited = False
+        self._preview_pending_owner = None
         self._preview_sample = None
+        self._preview_sample_owner = None
         self._preview_next_at = self._group_preview_next_at = 0.0
         self._preview_epoch = object()
         self._preview_pending_epoch = self._preview_epoch
@@ -745,20 +742,15 @@ class NearbyMobDetector:
         guides = monster_health_bar_centers(frame, (left - 25, top - 75, right + 25, bottom))
         return bool(guides and any(not self._same_health_bar(guides[0], guide) for guide in guides[1:]))
 
-    def _poll_skeleton_preview(self, scope, timeout=0.0):
+    def _poll_skeleton_preview(self, scope, timeout=0.0, *, preserve_recent=False):
         future = self._preview_pending
         if future is None or (not future.done() and not timeout):
             return
         job = self._tomb_preview_job
-        retry_wait = job is not None and timeout == _WORLD_GROUP_PREVIEW_RETRY_WAIT
-        if retry_wait:
-            job.retry_waited = True
         try:
             result = future.result(timeout=timeout)
         except Exception as error:
             if timeout and isinstance(error, TimeoutError):
-                if retry_wait:
-                    job.retry_timeout_at = time.perf_counter()
                 return
             self._preview_pending = self._tomb_preview_job = None
             if self._preview_pending_epoch is self._preview_epoch:
@@ -767,14 +759,18 @@ class NearbyMobDetector:
             return
         self._preview_pending = self._tomb_preview_job = None
         if self._preview_pending_epoch is self._preview_epoch and result[0] == scope:
-            self._preview_sample = result
+            # Keep a still-fresh positive sample when a newer job missed the
+            # monsters during occlusion. The caller rechecks current pixels.
+            old = self._preview_sample
+            if (not preserve_recent or any(result[3:]) or old is None
+                    or not 0 <= time.monotonic() - old[1] <= _WORLD_GROUP_SAMPLE_AGE):
+                self._preview_sample = result
+                self._preview_sample_owner = self._preview_pending_owner
             if job is not None and job.completed_at is not None:
                 collected_at = time.perf_counter()
-                retry_lateness = (job.completed_at - job.retry_timeout_at
-                                  if job.retry_timeout_at is not None else None)
                 self._tomb_preview_timings.append((
                     job.started_at - job.queued_at, job.completed_at - job.started_at,
-                    collected_at - job.completed_at, job.retry_waited, retry_lateness,
+                    collected_at - job.completed_at,
                 ))
 
     def _report_tomb_preview_timing(self, now):
@@ -789,31 +785,39 @@ class NearbyMobDetector:
             for percentile in (50, 95):
                 value = values[math.ceil(len(values) * percentile / 100) - 1]
                 latency_fields.append(f"{stage}_p{percentile}_ms={value:.1f}")
-        retry_lateness = [sample[4] for sample in samples if sample[4] is not None]
-        late_within_5ms = sum(0 < late <= .005 for late in retry_lateness)
-        self.log(f"[墓地补检耗时] jobs={len(samples)} {' '.join(latency_fields)} "
-                 f"retry_jobs={sum(sample[3] for sample in samples)} "
-                 f"retry_timeout_jobs={len(retry_lateness)} retry_late_within_5ms={late_within_5ms}")
+        self.log(f"[墓地补检耗时] jobs={len(samples)} {' '.join(latency_fields)}")
+
+    @staticmethod
+    def _overlaps_world_death(mob, dying):
+        _, x, y, w, h = mob[:5]
+        return any(
+            abs(x + w / 2 - dx - dw / 2) <= max(w, dw) / 2
+            and abs(y + h / 2 - dy - dh / 2) <= max(h, dh) / 2
+            for _, dx, dy, dw, dh in dying
+        )
 
     @staticmethod
     def _world_group_anchor(mob, confirmed, dying):
-        score, x, y, w, h = mob[:5]
+        score, _, _, w, h = mob[:5]
         if (not confirmed or dying is None or not math.isfinite(score)
-                or score < _WORLD_GROUP_CONFIDENCE or min(w, h) < 18):
+                or score < _WORLD_GROUP_CONFIDENCE or min(w, h) < 18
+                or NearbyMobDetector._overlaps_world_death(mob, dying)):
             return None
-        for _, dx, dy, dw, dh in dying:
-            if (abs(x + w / 2 - dx - dw / 2) <= max(w, dw) / 2
-                    and abs(y + h / 2 - dy - dh / 2) <= max(h, dh) / 2):
-                return None
         rect = mob[1:5]
         anchor = max((tuple(known[1:5]) for known in confirmed), key=lambda known: _iou(rect, known))
         return anchor if _iou(rect, anchor) >= _WORLD_GROUP_ANCHOR_IOU else None
 
     def _preview_current_skeletons(self, frame, primary, player, player_candidates, group_model, now,
-                                  *, world_confirmed=(), world_dying=None):
+                                  *, world_frame=False, bounds=None, world_confirmed=(), world_dying=None):
         sample = self._preview_sample
-        if sample is None or not 0 <= now - sample[1] <= .48:
+        max_age = _WORLD_GROUP_SAMPLE_AGE if world_frame else .48
+        if sample is None or not 0 <= now - sample[1] <= max_age:
             return ()
+        if world_frame:
+            owner = self._preview_sample_owner
+            if (world_dying is None or bounds is None or player is None or owner is None
+                    or max(abs(current - previous) for current, previous in zip(player[:4], owner)) > 20):
+                return ()
         _, _, original, boxes = sample[:4]
         tracked = [(mob, False) for mob in boxes]
         if world_confirmed and len(sample) > 4 and now - sample[1] <= _WORLD_GROUP_SAMPLE_AGE:
@@ -829,8 +833,11 @@ class NearbyMobDetector:
                     or any(_iou(match[1:5], known[1:5]) >= .35 for known in (*primary, *current))
                     or (player is not None and self._other_player(match, player, player_candidates, primary))):
                 continue
+            if world_frame and (not self._in_group_box(match, bounds)
+                                or self._overlaps_world_death(match, world_dying)):
+                continue
             bar = monster_health_bar_for_box(frame, match[1:5])
-            if barless:
+            if barless or (world_frame and bar is None):
                 confirmed = self._world_group_anchor(match, world_confirmed, world_dying)
                 # A fresh box that already covers the reference must not be
                 # counted again through a differently aligned barless match.
@@ -847,8 +854,9 @@ class NearbyMobDetector:
         return tuple(current)
 
     def preview_skeletons(self, frame, map_id, primary=(), *, player=None, player_candidates=(),
-                          for_group=False, group_attack_box=None, world_confirmed=(), world_dying=None):
-        """Return current dog boxes, with a separate short recheck for proven world targets."""
+                          for_group=False, group_attack_box=None, world_frame=False,
+                          world_confirmed=(), world_dying=None):
+        """Rematch cached Tomb I detections on each world frame without waiting for inference."""
         self.group_review_pending = False
         self.group_preview_status = "unavailable"
         if self._closed or self._preview_failed or map_id not in _TOMB_DOG_MAPS:
@@ -860,27 +868,31 @@ class NearbyMobDetector:
         now = time.monotonic()
         scope = (map_id, "group") if group_model else map_id
         if scope != self._preview_map:
-            self._preview_sample = None
+            self._preview_sample = self._preview_sample_owner = None
             self._preview_map = scope
             self._preview_epoch = object()
             self._preview_next_at = self._group_preview_next_at = 0.0
 
         group_bounds = group_model and player is not None and group_attack_box is not None
         bounds = attack_box_bounds(player, *group_attack_box) if group_bounds else None
-        world_options = {}
-        if map_id == TOMB_I and bounds is not None and world_dying is not None:
-            confirmed = tuple(mob for mob in world_confirmed if self._in_group_box(mob, bounds))
-            if confirmed:
-                world_options = dict(world_confirmed=confirmed, world_dying=tuple(world_dying))
-
-        self._poll_skeleton_preview(scope)
         measure_timing = map_id == TOMB_I and group_model
+        world_frame = measure_timing and (world_frame or bool(world_confirmed) or world_dying is not None)
+        world_options = {}
+        current_options = {}
+        if world_frame:
+            confirmed = tuple(mob for mob in world_confirmed if bounds is not None and self._in_group_box(mob, bounds))
+            dying = tuple(world_dying) if world_dying is not None else None
+            if confirmed and dying is not None:
+                world_options = dict(world_confirmed=confirmed, world_dying=dying)
+            current_options = dict(world_frame=True, bounds=bounds, world_confirmed=confirmed, world_dying=dying)
+
+        self._poll_skeleton_preview(scope, preserve_recent=world_frame)
         if measure_timing:
             self._report_tomb_preview_timing(now)
         if self._preview_failed:
             return ()
         current = self._preview_current_skeletons(
-            frame, primary, player, player_candidates, group_model, now, **world_options)
+            frame, primary, player, player_candidates, group_model, now, **current_options)
         self.group_preview_status = "current_candidate" if current else "no_current_candidate"
         if bounds is not None:
             if sum(self._in_group_box(mob, bounds) for mob in (*primary, *current)) >= 2:
@@ -905,36 +917,31 @@ class NearbyMobDetector:
             elif world_options:
                 detect = partial(detect, **world_options)
             self._preview_pending_epoch = self._preview_epoch
+            self._preview_pending_owner = tuple(player[:4]) if player is not None else None
             if measure_timing:
                 self._tomb_preview_job = detect = _TombPreviewJob(detect)
             self._preview_pending = self._preview_executor.submit(detect, scope, now, frame)
-            self._preview_pending_waited = False
             self._preview_next_at = now + _PREVIEW_INTERVAL
             if not current:
                 self.group_preview_status = "inference_queued"
             if priority:
                 self._group_preview_next_at = now + _GROUP_PREVIEW_RETRY
-                if not world_options:
+                if not world_frame:
                     wait = _GROUP_PREVIEW_WAIT
 
-        if world_options and not world_options["world_dying"] and self._preview_pending_epoch is self._preview_epoch:
-            # Keep the longer synchronous wait to once per job. Later frames
-            # can still collect a result as it finishes without repeating that stall.
-            wait = _WORLD_GROUP_PREVIEW_RETRY_WAIT if self._preview_pending_waited else _WORLD_GROUP_PREVIEW_WAIT
-        if not wait:
+        if not wait and (not world_frame or self._preview_pending is None or not self._preview_pending.done()):
             return current
-        self._preview_pending_waited = True
-        self._poll_skeleton_preview(scope, timeout=wait)
+        self._poll_skeleton_preview(scope, timeout=wait, preserve_recent=world_frame)
         if self._preview_pending is not None:
             if not current:
-                self.group_preview_status = "world_timeout" if world_options else "priority_timeout"
+                self.group_preview_status = "priority_timeout"
             return current
         self.group_review_pending = False
         if self._preview_failed:
             self.group_preview_status = "unavailable"
             return ()
         current = self._preview_current_skeletons(
-            frame, primary, player, player_candidates, group_model, time.monotonic(), **world_options)
+            frame, primary, player, player_candidates, group_model, time.monotonic(), **current_options)
         self.group_preview_status = "current_candidate" if current else "no_current_candidate"
         return current
 
@@ -1197,7 +1204,7 @@ class NearbyMobDetector:
         self._next_at = 0.0
         if not preserve_preview:
             self._preview_epoch = object()
-            self._preview_sample = None
+            self._preview_sample = self._preview_sample_owner = self._preview_pending_owner = None
             self.group_review_pending = False
             self._preview_next_at = self._group_preview_next_at = 0.0
             if self._preview_pending is not None and self._preview_pending.cancel():

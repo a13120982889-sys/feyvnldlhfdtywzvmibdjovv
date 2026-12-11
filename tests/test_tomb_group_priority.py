@@ -7,8 +7,6 @@ import numpy as np
 from vision_module.nearby_mob_detector import (
     NearbyMobDetector,
     _GROUP_PREVIEW_WAIT,
-    _WORLD_GROUP_PREVIEW_RETRY_WAIT,
-    _WORLD_GROUP_PREVIEW_WAIT,
 )
 from vision_module.tomb_health_bar import monster_health_bar_centers
 
@@ -140,7 +138,7 @@ class TombGroupPriorityTests(TestCase):
         self.assertEqual(self.preview(frame, at=10.08), (self.other,))
         self.assertEqual(len(executor.futures), 1)
 
-    def test_world_rematches_current_pixels_after_short_wait_times_out(self):
+    def test_world_rematches_current_pixels_after_async_result_is_ready(self):
         executor = PreviewExecutor(ready=False, barless=(self.other,))
         self.detector._preview_executor = executor
         original = scene(extra_bar=False)
@@ -152,48 +150,75 @@ class TombGroupPriorityTests(TestCase):
         proof = dict(world_confirmed=(self.other,), world_dying=())
 
         self.assertEqual(self.preview(original, **proof), ())
-        self.assertEqual(self.detector.group_preview_status, "world_timeout")
-        self.assertEqual(executor.futures[0].waits, [_WORLD_GROUP_PREVIEW_WAIT])
+        self.assertEqual(self.detector.group_preview_status, "inference_queued")
+        self.assertEqual(executor.futures[0].waits, [])
 
         self.detector.reset(preserve_preview=True)
         executor.futures[0].ready = True
         self.assertEqual(self.preview(current, at=10.12, **proof), ((self.other[0], x + 2, y, width, height),))
-        self.assertEqual(executor.futures[0].waits, [_WORLD_GROUP_PREVIEW_WAIT, 0.])
+        self.assertEqual(executor.futures[0].waits, [0.])
         self.assertEqual(len(executor.futures), 1)
 
     def test_world_returns_new_barless_candidate_when_worker_finishes_in_the_same_frame(self):
-        executor = PreviewExecutor(ready=False, barless=(self.other,), ready_after=.020)
+        executor = PreviewExecutor(barless=(self.other,))
         self.detector._preview_executor = executor
         proof = dict(world_confirmed=(self.other,), world_dying=())
 
         self.assertEqual(self.preview(scene(extra_bar=False), **proof), (self.other,))
         self.assertEqual(self.detector.group_preview_status, "current_candidate")
-        self.assertEqual(executor.futures[0].waits, [_WORLD_GROUP_PREVIEW_WAIT])
+        self.assertEqual(executor.futures[0].waits, [0.])
         self.assertIsNone(self.detector._preview_pending)
 
-    def test_world_retries_with_short_wait_only_when_proof_is_current(self):
+    def test_world_never_waits_and_uses_current_death_proof(self):
         executor = PreviewExecutor(ready=False, barless=(self.other,))
         self.detector._preview_executor = executor
         frame = scene(extra_bar=False)
         proof = dict(world_confirmed=(self.other,), world_dying=())
         self.assertEqual(self.preview(frame, **proof), ())
         future = executor.futures[0]
-        self.assertEqual(future.waits, [_WORLD_GROUP_PREVIEW_WAIT])
 
-        self.assertEqual(self.preview(frame, at=10.03, world_confirmed=(self.other,), world_dying=None), ())
-        self.assertEqual(self.preview(frame, at=10.04, world_confirmed=(self.other,), world_dying=(self.other,)), ())
-        self.assertEqual(future.waits, [_WORLD_GROUP_PREVIEW_WAIT])
-        future.ready_after = .020
-        self.assertEqual(self.preview(frame, at=10.05, **proof), ())
-        self.assertEqual(self.detector.group_preview_status, "world_timeout")
         future.ready_after = .004
+        self.assertEqual(self.preview(frame, at=10.03, **proof), ())
+        self.assertEqual(self.detector.group_preview_status, "inference_pending")
+        self.assertEqual(future.waits, [])
+        future.ready = True
+        self.assertEqual(self.preview(frame, at=10.04, world_confirmed=(self.other,), world_dying=(self.other,)), ())
+        self.assertEqual(self.preview(frame, at=10.05, world_frame=True, world_confirmed=(self.other,)), ())
         self.assertEqual(self.preview(frame, at=10.08, **proof), (self.other,))
-        self.assertEqual(future.waits, [
-            _WORLD_GROUP_PREVIEW_WAIT, _WORLD_GROUP_PREVIEW_RETRY_WAIT, _WORLD_GROUP_PREVIEW_RETRY_WAIT,
-        ])
+        self.assertEqual(future.waits, [0.])
         self.assertEqual(len(executor.futures), 1)
 
-    def test_world_preview_reports_worker_latency_and_a_retry_that_just_missed(self):
+    def test_world_without_confirmed_reference_does_not_wait_for_priority_review(self):
+        executor = PreviewExecutor(ready=False)
+        self.detector._preview_executor = executor
+        self.assertEqual(self.preview(scene(), world_frame=True, world_dying=()), ())
+        self.assertEqual(self.detector.group_preview_status, "inference_queued")
+        self.assertEqual(executor.futures[0].waits, [])
+
+    def test_world_empty_refresh_keeps_current_pixel_match_until_original_frame_expires(self):
+        executor = PreviewExecutor((self.other,), ready=False)
+        self.detector._preview_executor = executor
+        original = scene()
+        _, x, y, w, h = self.other
+        texture = np.random.default_rng(14).integers(0, 255, (h, w, 3), dtype=np.uint8)
+        original[y:y + h, x:x + w] = texture
+        current = scene(extra_bar=False)
+        current[y:y + h, x + 2:x + w + 2] = texture
+        proof = dict(world_confirmed=(self.other,), world_dying=())
+
+        self.assertEqual(self.preview(original), ())
+        executor.futures[0].ready = True
+        self.assertEqual(self.preview(current, at=10.12, **proof), ((self.other[0], x + 2, y, w, h),))
+        executor.boxes = ()
+        self.assertEqual(self.preview(scene(extra_bar=False), at=10.16, **proof), ())
+        executor.futures[1].ready = True
+
+        self.assertEqual(self.preview(current, at=10.20, **proof), ((self.other[0], x + 2, y, w, h),))
+        self.assertEqual(self.detector._preview_sample[1], 10.)
+        self.assertEqual(self.preview(current, at=10.21, player=(202, 116, 40, 60), **proof), ())
+        self.assertEqual(self.preview(current, at=10.26, **proof), ())
+
+    def test_world_preview_reports_queue_worker_and_collection_latency(self):
         messages = []
         self.detector.log = messages.append
         executor = PreviewExecutor(ready=False)
@@ -206,7 +231,7 @@ class TombGroupPriorityTests(TestCase):
 
         high_res = "vision_module.nearby_mob_detector.time.perf_counter"
         with (patch.object(self.detector, "_run_priority_tomb_group", side_effect=detect),
-              patch(high_res, side_effect=(10., 10.058, 10.01, 10.061, 10.08))):
+              patch(high_res, side_effect=(10., 10.01, 10.061, 10.08))):
             self.assertEqual(self.preview(frame, **proof), ())
             self.assertEqual(self.preview(frame, at=10.05, **proof), ())
             future = executor.futures[0]
@@ -215,14 +240,13 @@ class TombGroupPriorityTests(TestCase):
             future.ready = True
             self.assertEqual(self.preview(frame, at=10.08, **proof), (self.other,))
 
-        self.assertEqual(future.waits, [_WORLD_GROUP_PREVIEW_WAIT, _WORLD_GROUP_PREVIEW_RETRY_WAIT, 0.])
+        self.assertEqual(future.waits, [0.])
         self.assertEqual(messages, [
             "[墓地补检耗时] jobs=1 queue_p50_ms=10.0 queue_p95_ms=10.0 worker_p50_ms=51.0 "
-            "worker_p95_ms=51.0 collect_p50_ms=19.0 collect_p95_ms=19.0 "
-            "retry_jobs=1 retry_timeout_jobs=1 retry_late_within_5ms=1",
+            "worker_p95_ms=51.0 collect_p50_ms=19.0 collect_p95_ms=19.0",
         ])
 
-    def test_world_uses_short_retry_for_job_previously_waited_on_from_confirmed_frame(self):
+    def test_world_does_not_wait_for_confirmed_frame_job_still_running(self):
         executor = PreviewExecutor((self.other,), ready=False)
         self.detector._preview_executor = executor
         frame = scene()
@@ -231,7 +255,7 @@ class TombGroupPriorityTests(TestCase):
         self.assertEqual(future.waits, [_GROUP_PREVIEW_WAIT])
 
         self.assertEqual(self.preview(frame, at=10.08, world_confirmed=(self.other,), world_dying=()), ())
-        self.assertEqual(future.waits, [_GROUP_PREVIEW_WAIT, _WORLD_GROUP_PREVIEW_RETRY_WAIT])
+        self.assertEqual(future.waits, [_GROUP_PREVIEW_WAIT])
         self.assertEqual(len(executor.futures), 1)
 
     def test_world_does_not_wait_for_job_invalidated_by_reset(self):
@@ -241,11 +265,12 @@ class TombGroupPriorityTests(TestCase):
         self.assertEqual(self.preview(scene(extra_bar=False), **proof), ())
         self.detector.reset()
         self.assertEqual(self.preview(scene(extra_bar=False), at=10.02, **proof), ())
-        self.assertEqual(executor.futures[0].waits, [_WORLD_GROUP_PREVIEW_WAIT])
+        self.assertEqual(executor.futures[0].waits, [])
 
     def test_world_does_not_reuse_barless_cached_target_without_current_proof(self):
         frame = scene(extra_bar=False)
         self.detector._preview_sample = (self.detector._preview_map, 10., frame, (), (self.other,))
+        self.detector._preview_sample_owner = self.player
         with patch.object(self.detector, "_other_player", return_value=False):
             self.assertEqual(self.preview(frame), ())
             self.assertEqual(self.preview(frame, world_confirmed=(self.other,), world_dying=None), ())
@@ -258,11 +283,13 @@ class TombGroupPriorityTests(TestCase):
     def test_world_barless_match_does_not_duplicate_a_current_box_for_the_same_hint(self):
         frame = scene(extra_bar=False)
         self.detector._preview_sample = (self.detector._preview_map, 10., frame, (), (self.other,))
+        self.detector._preview_sample_owner = self.player
         primary = (.89, 334, 126, 49, 54)
         shifted_match = (.83, 360, 126, 49, 54)
         with patch.object(self.detector, "_match", return_value=shifted_match):
             current = self.detector._preview_current_skeletons(
-                frame, (primary,), None, (), True, 10., world_confirmed=(self.other,), world_dying=())
+                frame, (primary,), self.player, (), True, 10., world_frame=True, bounds=(0, 0, 480, 240),
+                world_confirmed=(self.other,), world_dying=())
         self.assertEqual(current, ())
 
     def test_health_guides_roi_returns_frame_coordinates(self):

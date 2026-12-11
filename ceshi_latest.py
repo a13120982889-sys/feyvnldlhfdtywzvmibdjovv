@@ -6744,8 +6744,9 @@ class AutoBot:
 
     @staticmethod
     def _strong_turn_pose(player):
-        if (player.face in ("left", "right") and player.face_score >= .45 and player.face_margin >= .12):
-            return player.face
+        face = getattr(player, "face", None)
+        if face in ("left", "right") and player.face_score >= .45 and player.face_margin >= .12:
+            return face
         return None
 
     def _turn_pose_detail(self, player):
@@ -7015,7 +7016,7 @@ class AutoBot:
             return "pose_matches" if matches else "pose_opposite"
         return None
 
-    def _smart_turn_for_attack(self, side, now, player, live_count=None, *, recheck=False):
+    def _smart_turn_for_attack(self, side, now, player, live_count=None, *, recheck=False, allow_new_request=True):
         if self._smart_turn_side != side:
             if self._normal_turn_attack_locked(now, player, live_count):
                 return False
@@ -7155,6 +7156,8 @@ class AutoBot:
             return self._confirm_smart_turn(side, sent_at, now, frame_ts, player)
         if self._normal_turn_attack_locked(now, player, live_count):
             return False
+        if not allow_new_request:
+            return None
         if now < self._smart_turn_retry_at.get(side, 0.0):
             self._log_directional_wait("turn_retry_cooldown", now, player, live_count, detail=detail)
             return None
@@ -7205,21 +7208,19 @@ class AutoBot:
         return False
 
     def _group_can_attack_in_place(self, side, facing, direction_dx):
-        return (abs(direction_dx) < 18
-                or (facing == side and self._smart_turn_request is None and self._smart_released_turn is None))
+        return (self._smart_turn_request is None and self._smart_released_turn is None
+                and (facing == side or abs(direction_dx) < 18))
 
-    def _group_fallback_turn(self, side, now, player, direction_dx, *, in_place_only=False):
+    def _group_fallback_turn(self, side, now, player, direction_dx, *, in_place_only=False, allow_new_request=True):
         vision = self._vision or {}
         captured = vision.get("capture_ts", vision.get("frame_ts", 0.0))
         wall_now = time.time()
         symmetric = bool(self.group_attack_key) and not getattr(self, "group_attack_requires_facing", True)
         if (symmetric and now < self._smart_tap_t) or not 0 <= wall_now - captured <= .25:
             return None
-        if self._group_can_attack_in_place(side, self._smart_real_face(player), direction_dx):
-            if abs(direction_dx) < 18:
-                self._pause_smart_turn(now, reason="group_fallback_in_place")
-                self._discard_smart_released_turn("group_fallback_in_place")
-            else:
+        facing = (self._strong_turn_pose(player) if symmetric else None) or self._smart_real_face(player)
+        if self._group_can_attack_in_place(side, facing, direction_dx):
+            if abs(direction_dx) >= 18:
                 self._smart_attack_face = side
             return True
         if in_place_only:
@@ -7234,18 +7235,16 @@ class AutoBot:
             self._pause_smart_turn(now, reason="target_direction_changed")
             self._discard_smart_released_turn("target_direction_changed")
             return None
-        if symmetric and (now < state.fallback_turn_blocked_until or not self._group_owner_is_stable(wall_now)):
-            self._pause_smart_turn(now, reason="group_fallback_blocked")
-            self._discard_smart_released_turn("group_fallback_blocked")
-            return None
-
         turn = getattr(self, "_last_group_attack_turn", None)
         cooling_down = turn is not None and side != turn[0] and now - turn[1] < .50
-        if not pending and (now < self._smart_symmetric_turn_until or cooling_down):
+        allow_new_request = (allow_new_request and not cooling_down and now >= self._smart_symmetric_turn_until
+                             and (not symmetric or (now >= state.fallback_turn_blocked_until
+                                                    and self._group_owner_is_stable(wall_now))))
+        if not pending and not allow_new_request:
             return None
 
         previous_request = self._smart_turn_request
-        ready = self._smart_turn_for_attack(side, now, player)
+        ready = self._smart_turn_for_attack(side, now, player, allow_new_request=allow_new_request)
         if (symmetric and self._smart_turn_request is not None
                 and self._smart_turn_request is not previous_request and side in self.kc.get_pressed()):
             state.fallback_turn_submitted = True
@@ -7479,6 +7478,7 @@ class AutoBot:
         stamp: float = 0.0
         owner_state: str = ""
         owner_at: float = 0.0
+        confirmed_face: tuple[str, tuple, float] | None = None
         live: tuple = ()
         targets: tuple = ()
         matched: tuple = ()
@@ -7507,11 +7507,11 @@ class AutoBot:
     def _group_owner_is_stable(self, wall_now):
         return wall_now - getattr(self, "_group_last_owner_uncertain", float("-inf")) >= .40
 
-    def _group_single_fallback_ready(self, wall_now, *, after_single_bridge=False):
+    def _group_single_fallback_ready(self, wall_now, *, in_place=False):
         state = self._symmetric_evidence
         return (state.owner_state == "confirmed" and 0 <= wall_now - state.stamp <= .25
-                and self._group_owner_is_stable(wall_now)
-                and (after_single_bridge or (state.singles >= 3 and state.stamp - state.single_since >= .40)))
+                and len(state.live) == 1
+                and (in_place or (state.singles >= 2 and state.stamp - state.single_since >= .15)))
 
     def _stationary_symmetric_combat(self):
         return self._stationary_symmetric_combat_blocker() is None
@@ -7681,10 +7681,14 @@ class AutoBot:
             return None
         if stamp < state.stamp or (seq is not None and state.sequence is not None and seq < state.sequence):
             return None
+        new_frame = stamp > state.stamp
         for keyframe in history:
             self._record_symmetric_keyframe(state, keyframe, wall_now, min_targets)
         self._record_symmetric_keyframe(state, packet, wall_now, min_targets)
         if state.stamp == stamp and state.sequence == seq:
+            if new_frame and state.owner_state == "confirmed" and self._combat_player_status(player) == "confirmed":
+                pose = self._strong_turn_pose(player)
+                state.confirmed_face = (pose, self.kc.last_direction_press(), stamp) if pose else None
             return packet
         return None
 
@@ -7726,6 +7730,45 @@ class AutoBot:
                 and 0 < packet["owner_age_s"] <= packet["owner_age_s"] + (now - captured_mono) <= self.CERTIFIED_ROLE_MAX_AGE
                 and self._symmetric_evidence.armed
                 and self._stationary_symmetric_repeat_ready(packet, wall_now))
+
+    def _group_world_single_target(self, player, packet, wall_now):
+        state = self._symmetric_evidence
+        owner = packet.get("owner_bbox")
+        if (not state.awaiting_fallback or self._directional_world_repeat_used or owner is None
+                or len(state.live) != 1 or not packet.get("dying_supported", False)
+                or self._smart_turn_request is not None or self._smart_released_turn is not None
+                or not self._projected_box_matches_feet(owner, getattr(player, "predicted_feet", None))
+                or not 0 <= wall_now - state.owner_at <= .38):
+            return None
+        target = state.live[0]
+        if not (target in state.matched or target in packet.get("world_rematched_mobs", ())):
+            return None
+        if not self._same_layer(owner, target) or not self._group_live_target(target, packet.get("dying_mobs", ())):
+            return None
+        left, top, right, bottom = attack_box_bounds(owner, self.attack_range_px, self.attack_box_h)
+        _, x, y, width, height = target[:5]
+        cx, cy = x + width * .5, y + height * .5
+        dx = cx - (owner[0] + owner[2] * .5)
+        if not (left <= cx <= right and top <= cy <= bottom and abs(dx) >= 12):
+            return None
+        side = "left" if dx < 0 else "right"
+        pose = self._strong_turn_pose(player)
+        if pose is not None:
+            return target if pose == side else None
+        ack = self.kc.last_direction_press()
+        confirmed_face = state.confirmed_face
+        if (confirmed_face is not None and confirmed_face[1] == ack
+                and 0 <= wall_now - confirmed_face[2] <= .38):
+            return target if confirmed_face[0] == side else None
+        captured = packet.get("captured_mono")
+        turn = getattr(self, "_combat_review_turn_proof", None)
+        vision = self._vision or {}
+        scope = vision.get("map_id"), (vision.get("timing") or {}).get("capture_epoch")
+        if (turn is not None and turn[:2] == ack and ack[0] == side and turn[4:] == scope
+                and captured is not None and .12 <= captured - ack[1] <= .55
+                and 0 <= wall_now - turn[2] <= .38):
+            return target
+        return None
 
     def _symmetric_continuation(self, player, packet, wall_now, min_targets):
         if packet is None:
@@ -7769,6 +7812,9 @@ class AutoBot:
                     return None
                 if len(state.live) >= min_targets:
                     return state.live, len(state.live), fresh_vote, "world_estimate"
+                single = self._group_world_single_target(player, packet, wall_now)
+                if single is not None:
+                    return (single,), 1, fresh_vote, "group_world_single"
         # 已确认的人物有活怪时，统一交给普通出手或受限的单怪过渡分支。
         if not state.armed or not state.targets or (status == "confirmed" and state.live):
             return None
@@ -7857,12 +7903,14 @@ class AutoBot:
             # 转身之后先提交了群攻，短时间内避免再次为普通攻击发方向键。
             state.fallback_turn_blocked_until = now + .90
         state.fallback_turn_submitted = False
-        state.awaiting_fallback = symmetric
-        if not symmetric or (not sticky and live_count >= 2):
-            state.bridge_used = False
-        state.last_attack_was_bridge = evidence == "single_bridge"
-        if state.last_attack_was_bridge:
-            state.bridge_used = True
+        # 估算帧补 A 不结算本轮群攻，也不重新发放单怪过渡 S。
+        if evidence != "group_world_single":
+            state.awaiting_fallback = symmetric
+            if not symmetric or (not sticky and live_count >= 2):
+                state.bridge_used = False
+            state.last_attack_was_bridge = evidence == "single_bridge"
+            if state.last_attack_was_bridge:
+                state.bridge_used = True
         if evidence == "empty_flash":
             state.empty_grace_used = True
         elif not symmetric or live_count > 0:
@@ -7900,7 +7948,7 @@ class AutoBot:
         if symmetric:
             self._last_symmetric_submission_at = now
             # Give a short perception gap time to settle before allowing movement.
-            self._smart_symmetric_turn_until = max(self._smart_burst_until, self._smart_hold_until) + .18
+            self._smart_symmetric_turn_until = max(self._smart_burst_until, self._smart_hold_until) + .04
         mode = "symmetric" if symmetric else "directional"
         detail = f" evidence={evidence}" if evidence else ""
         death_count = death_overlap = "NA"
@@ -7955,6 +8003,7 @@ class AutoBot:
         self._log_combat_sample(f"提交攻击 {submitted} 次 key={attack_key.upper()} mode={mode} "
                                 f"group_sticky={int(sticky)}{detail} death_count={death_count} "
                                 f"death_overlap={death_overlap} target_xy={target_x:.1f},{target_y:.1f}", player, live_count)
+        return submitted
 
     def _submit_symmetric_repeat(self, now, target, player, live_count, packet, evidence=""):
         wall_now = time.time()
@@ -8261,7 +8310,7 @@ class AutoBot:
             self._smart_release_for_climb()      # 只清智能打怪自己的状态 + 它按着的方向键
             return None
         if self._patrol_return_goal is not None and patrol_observation is None:
-            # A latched return or recovery cannot start a fight without a verified adjacent handoff.
+            # A latched return or recovery requires a verified combat handoff.
             return None
         # ★★ 2026-10-05（用户要求）：一轮"识别到怪物"必须**打够设定的次数**才去确认。
         #   这一轮还没打完 -> 直接 return：
@@ -8303,15 +8352,25 @@ class AutoBot:
                              and not getattr(self, "group_attack_requires_facing", True))
         group_min_targets = self._symmetric_group_min_targets(vision) if symmetric_enabled else 2
         group_packet = None
-        adjacent_return = patrol_observation is not None and self._patrol_return_goal is not None
+        return_combat = patrol_observation is not None and self._patrol_return_goal is not None
         if symmetric_enabled and not role_wait_expired:
-            patrol_packet = patrol_observation[0] if adjacent_return else None
+            patrol_packet = patrol_observation[0] if return_combat else None
             group_packet = self._observe_symmetric_targets(
                 player, vision, wall_now, group_min_targets, patrol_packet=patrol_packet)
-            continuation = (None if adjacent_return else
+            continuation = (None if return_combat else
                             self._symmetric_continuation(player, group_packet, wall_now, group_min_targets))
             if continuation is not None and not burst_active:
                 targets, live_count, fresh_vote, evidence = continuation
+                if evidence == "group_world_single":
+                    if (fresh_vote and now >= self._smart_attack_ready_at()
+                            and 0 <= time.time() - group_packet["capture_ts"] <= .25
+                            and self._submit_smart_attack(now, targets[0], player, "", 1, evidence=evidence,
+                                                          packet=group_packet, directional_followup=True)):
+                        self._directional_world_repeat_used = True
+                        self._symmetric_evidence.consumed_at = self._symmetric_evidence.stamp
+                        return {"event": "smart_attack"}
+                    self._combat_review_wait_hint = "group_world_single_wait", 1
+                    return {"event": "smart_hold"}
                 self._pause_smart_turn(now, reason="symmetric_continuation")
                 self._discard_smart_released_turn("symmetric_continuation")
                 if (fresh_vote and now >= self._smart_tap_t
@@ -8373,7 +8432,7 @@ class AutoBot:
         pcx = pbox[0] + pbox[2] * 0.5
         nameplate_center = getattr(player, "nameplate_center_x", None)
         direction_center = pcx if nameplate_center is None else nameplate_center
-        facing = self._smart_real_face(player)
+        facing = (self._strong_turn_pose(player) if symmetric_enabled else None) or self._smart_real_face(player)
 
         same = self._same_layer_mobs(pbox)
         alive = [m for m in same if not self._is_pred(m)]
@@ -8427,7 +8486,7 @@ class AutoBot:
             self.kc.clear_jump_attack()
             self._smart_burst_until = self._smart_tap_t = 0.0
 
-        if (not eligible and not adjacent_return and self.attack_pattern == "normal"
+        if (not eligible and not return_combat and self.attack_pattern == "normal"
                 and self._try_directional_edge(now, wall_now, player, vision, attack_range)):
             return {"event": "smart_attack"}
         if not eligible and (not alive or self._smart_active):
@@ -8561,15 +8620,16 @@ class AutoBot:
         group_evidence = self._symmetric_evidence
         single_fallback = (symmetric_enabled and len(eligible) == 1 and not group_key
                            and group_evidence.awaiting_fallback)
-        # 过渡 S 后仅凭新的单怪关键帧放行原地 A，转身仍需单怪稳定确认。
+        pending_group_turn = (self._smart_turn_request is not None or self._smart_released_turn is not None)
+        # 原地 A 用当前确认帧。在途转身继续核验，新转身才需要连续单怪证据。
         fast_in_place = (single_fallback and group_packet is not None
-                         and group_evidence.last_attack_was_bridge and len(group_evidence.live) == 1
+                         and len(group_evidence.live) == 1 and facing == want
+                         and self._group_box_matches(group_evidence.live[0][1:5], eligible[0][1:5])
                          and group_evidence.stamp > group_evidence.consumed_at
                          and self._group_can_attack_in_place(want, facing, direction_dx))
-        if single_fallback and (group_packet is None or not self._group_single_fallback_ready(
-                wall_now, after_single_bridge=fast_in_place)):
-            self._pause_smart_turn(now, reason="group_fallback_waiting")
-            self._discard_smart_released_turn("group_fallback_waiting")
+        fallback_ready = (not single_fallback or (group_packet is not None
+                          and self._group_single_fallback_ready(wall_now, in_place=fast_in_place)))
+        if not fallback_ready and not pending_group_turn:
             if (not group_evidence.bridge_used and group_packet is not None
                     and group_evidence.owner_state == "confirmed" and 0 <= age <= .25
                     and group_evidence.stamp != group_evidence.consumed_at and now >= self._smart_tap_t
@@ -8638,10 +8698,11 @@ class AutoBot:
                     self._smart_enter_log_t = now + 3.0
                     self.log("👁️ 智能打怪：怪进入红框 ×%d（目标在 %s），准备攻击（本轮按 %d 次）"
                              % (len(eligible), want, self._smart_burst_count()))
-            if review_pending and not group_debounced and now >= self._smart_tap_t:
+            if (review_pending and not group_debounced and now >= self._smart_tap_t
+                    and not (single_fallback and (pending_group_turn or fast_in_place))):
                 if self._group_review_started_at is None:
                     self._group_review_started_at = now
-                if now - self._group_review_started_at < .18:
+                if now - self._group_review_started_at < .08:
                     self._pause_smart_turn(now, reason="group_review_pending")
                     self._combat_review_wait_hint = "group_review_pending", len(eligible)
                     return {"event": "smart_hold"}
@@ -8652,7 +8713,8 @@ class AutoBot:
                 self._smart_turn_tries = 0
                 ready = True if 0 <= age <= .25 else None
             elif group_mode and not group_key:
-                ready = self._group_fallback_turn(want, now, player, direction_dx, in_place_only=fast_in_place)
+                ready = self._group_fallback_turn(want, now, player, direction_dx,
+                                                  in_place_only=fast_in_place, allow_new_request=fallback_ready)
             elif self._normal_turn_recheck_ready(now, target, player, want, len(eligible)):
                 ready = self._smart_turn_for_attack(want, now, player, len(eligible), recheck=True)
             else:
@@ -10585,11 +10647,11 @@ class AutoBot:
         return (feet is not None and abs(box[0] + box[2] * .5 - feet[0]) <= .5
                 and abs(box[1] + box[3] - feet[1]) <= .5)
 
-    def _patrol_attack_evidence(self, now, player, status, *, include_empty=False, adjacent_only=False):
+    def _patrol_attack_evidence(self, now, player, status, *, include_empty=False, returning=False):
         """Verify live targets for combat handoff or a brief stop-only observation."""
         vision = self._vision or {}
         if (not self.vision_enabled or not self._model_wanted() or status == "lost"
-                or (adjacent_only and status != "confirmed")):
+                or (returning and status != "confirmed")):
             return None
         provisional = vision.get("provisional_role_frame", False)
         wall_now = time.time()
@@ -10648,29 +10710,22 @@ class AutoBot:
             candidates, dying = packet["live_mobs"], packet.get("dying_mobs", ())
         else:
             stamp = vision.get("capture_ts", vision.get("frame_ts", 0.0))
-            if (adjacent_only or status != "confirmed" or not vision.get("regular_monsters_current")
+            if (returning or status != "confirmed" or not vision.get("regular_monsters_current")
                     or not 0 <= wall_now - stamp <= .25):
                 return None
             owner, candidates, dying = player.bbox, self._vision_monsters(), ()
             packet = None
-        reach = self.attack_range_px if group else self._smart_directional_range()
+        # A latched return may pause for confirmed targets inside the visible attack box.
+        exact_box = group or returning
+        reach = self.attack_range_px if exact_box else self._smart_directional_range()
         left, top, right, bottom = attack_box_bounds(owner, reach, self.attack_box_h)
         live = tuple(mob for mob in candidates if len(mob) >= 5 and mob[3] > 0 and mob[4] > 0
                      and left <= mob[1] + mob[3] * .5 <= right and self._same_layer(owner, mob)
-                     and (top <= mob[2] + mob[4] * .5 <= bottom if group else self._box_y_ok(mob, owner))
-                     and self._group_live_target(mob, dying)
-                     and (not adjacent_only or self._patrol_boxes_adjacent(owner, mob)))
-        if adjacent_only:
+                     and (top <= mob[2] + mob[4] * .5 <= bottom if exact_box else self._box_y_ok(mob, owner))
+                     and self._group_live_target(mob, dying))
+        if returning:
             packet = {**packet, "live_mobs": live, "live_count": len(live)}
         return (packet, live) if live or include_empty else None
-
-    @staticmethod
-    def _patrol_boxes_adjacent(owner, mob):
-        ox, oy, ow, oh = owner
-        _, x, y, width, height = mob[:5]
-        gap_x = max(x - (ox + ow), ox - (x + width))
-        gap_y = max(y - (oy + oh), oy - (y + height))
-        return gap_x <= 16 and gap_y <= 6
 
     def _patrol_can_handoff(self, now):
         return (self.st == self.CRUISE and self.sub_st == self.NAV_HORIZ and not self.stand_mode
@@ -10793,7 +10848,7 @@ class AutoBot:
         status = self._combat_player_status(player)
         observation = (None if cleared_combat_frame else
                        self._patrol_attack_evidence(now, player, status, include_empty=True,
-                                                    adjacent_only=goal is not None))
+                                                    returning=goal is not None))
         if observation is not None and observation[1]:
             if status == "confirmed":
                 self._patrol_role_recheck_until = None

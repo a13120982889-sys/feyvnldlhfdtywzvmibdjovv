@@ -2651,6 +2651,7 @@ class VisionPanel:
         dying = tuple(getattr(self.yolo, "dying_detections", ()))
         dying_supported = bool(getattr(self.yolo, "supports_dying_observation", False))
         confirmed_hints = ()
+        rematched_boxes = set()
         if (recover_world_group and owner_state == "world" and map_id == TOMB_I
                 and self._world_group_recovery_allowed(state, sample)):
             if dying_supported and not dying:
@@ -2660,7 +2661,8 @@ class VisionPanel:
                 sample.frame, map_id, candidates, player=owner_box,
                 player_candidates=self.yolo.player_candidates, for_group=True,
                 group_attack_box=(self.attack_range_px, self.attack_box_h),
-                **({"world_confirmed": confirmed_hints, "world_dying": dying} if confirmed_hints else {}),
+                world_frame=True, world_confirmed=confirmed_hints,
+                world_dying=dying if dying_supported else None,
             )
             if group_trace is not None:
                 group_trace.recovery("group_preview", recovered)
@@ -2705,11 +2707,12 @@ class VisionPanel:
                     if (rechecked and self._world_group_recovery_allowed(state, sample)
                             and VisionPanel._world_group_reference(
                                 self, scope, sample, state, owner_box, confirmed_reference)[0]):
-                        checked_group = filter_tomb_group_duplicates(sample.frame, (*candidates, *rechecked))
-                        if len(checked_group) >= 2:
-                            candidates = checked_group
-                            if group_trace is not None:
-                                group_trace.recovery("confirmed_rematch", rechecked)
+                        # Each rechecked target visibly matches its prior confirmed sprite.
+                        # A single match is useful even when a second target is absent.
+                        candidates = filter_tomb_group_duplicates(sample.frame, (*candidates, *rechecked))
+                        rematched_boxes.update(mob[1:5] for mob in rechecked)
+                        if group_trace is not None:
+                            group_trace.recovery("confirmed_rematch", rechecked)
             else:
                 confirmed_hints = ()
         live = []
@@ -2735,6 +2738,7 @@ class VisionPanel:
             **({"certified_stationary_world": True} if certified else {}),
             "continuity_count": len(confirmed_hints),
             "continuity_ts": confirmed_reference[0]["capture_ts"] if confirmed_hints else None,
+            "world_rematched_mobs": tuple(mob for mob in live if mob[1:5] in rematched_boxes),
         }
         if group_trace is not None:
             reference = (owner_box if player_status == "confirmed" else
