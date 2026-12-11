@@ -2410,6 +2410,7 @@ def load_config():
     #   上一下的按住时长(0.20s)。太小(比攻击动画还短)游戏会当同一次攻击丢掉。
     "atk_burst_gap_min": 0.5,   # 2026-10-15 用户实测：太快游戏会吞掉
     "atk_burst_gap_max": 0.7,
+    "normal_attack_interval": None,
     "hp_zero_stop_sec": 30.0,     # ★ 血量连续为 0 多少秒才判定死亡（原 5 秒太激进）
     "smart_hold_min": 0.3,        # ★ 攻击后确认期（下限）：站住不动、保持朝向，等模型再看几帧
                                   #   ★ 2026-10-05 用户要求：0.5~0.8 秒 -> 0.3~0.5 秒
@@ -2464,6 +2465,8 @@ def load_config():
             print(f"[WARN] 创建默认配置失败: {e}")
     default["frame_source"] = "capture_card"
     default["fast_move_cooldowns"] = resolve_fast_move_cooldowns(default.get("fast_move_cooldowns"))
+    normal_interval = _parse_fast_move_cooldown(default.get("normal_attack_interval"))
+    default["normal_attack_interval"] = list(normal_interval) if normal_interval is not None else None
     # ★★ 老配置自动纠正（见 CFG_VALUE_MIGRATIONS 的说明）：
     #   把"还是旧默认值"的键改成新默认值并写回磁盘；用户自己调过的值不动。
     _prev_ids = []
@@ -5333,6 +5336,7 @@ class AutoBot:
         self._smart_active = False       # 智能打怪进行中
         self._smart_target_x = None      # 当前锁定怪物的中心X
         self._smart_missed = 0           # 连续未检测到目标的帧数
+        self._normal_next_single_attack_at = 0.0
         self._smart_tap_t = 0.0          # 下次攻击技能时刻
         self._smart_face_dir = None      # 当前面向
         # 职业 -> 攻击距离（= 预览红框的**横向半宽**，客户端像素）
@@ -5368,6 +5372,7 @@ class AutoBot:
         # ★ 2026-10-05（用户要求）：识别到怪物攻击几次（1~5，界面上"攻击频率"里设）
         self.SMART_ATTACK_TIMES = 2      # ★ 用户要求：默认 2 次
         self.attack_pattern = "normal"
+        self.normal_attack_interval = None
         self.group_attack_key = ""
         self.jump_attack_delay = JUMP_ATTACK_DEFAULT_DELAY
         self._attack_jump_until = 0.0
@@ -5442,6 +5447,8 @@ class AutoBot:
         self.SMART_TURN_MAX_TRIES = 3
         self.SMART_TURN_HOLD_MIN = 0.10
         self.SMART_TURN_HOLD_MAX = 0.20
+        self.SMART_NORMAL_TURN_HOLD_MIN = 0.07
+        self.SMART_NORMAL_TURN_HOLD_MAX = 0.13
         self.SMART_TURN_TIMEOUT = 0.65
         self.SMART_EDGE_MARGIN = 26         # 怪贴到红框竖线这么近 -> 才边走边打（别跟丢）
         self._smart_fake = []               # 假目标黑名单 [(x, y, ts)]
@@ -6633,6 +6640,10 @@ class AutoBot:
         turn_elapsed = now - sent_at
         fresh_after_press = 0 <= frame_age <= min(0.6, turn_elapsed - 0.04)
         normal = self.attack_pattern == "normal"
+        hold_min, hold_max = (
+            (self.SMART_NORMAL_TURN_HOLD_MIN, self.SMART_NORMAL_TURN_HOLD_MAX) if normal
+            else (self.SMART_TURN_HOLD_MIN, self.SMART_TURN_HOLD_MAX)
+        )
         if normal and (self._combat_player_status(player) != "confirmed" or {"up", "down"}.intersection(held)):
             return False
         verified_turn = self._smart_verified_turn if normal else None
@@ -6666,7 +6677,7 @@ class AutoBot:
             requested_at, hold_for = self._smart_turn_request
             acknowledged = sent_side == side and sent_at >= requested_at
             # A clear post-ACK pose can finish a normal attack turn after the minimum hold.
-            early_confirmed = normal and pose_confirms and turn_elapsed >= self.SMART_TURN_HOLD_MIN
+            early_confirmed = normal and pose_confirms and turn_elapsed >= hold_min
             hold_complete = turn_elapsed >= hold_for or early_confirmed
             if acknowledged and hold_complete and side in held and opposite not in held and fresh_after_press:
                 self.kc.release(side)
@@ -6700,7 +6711,7 @@ class AutoBot:
             self._smart_attack_face = side
             return True
         if (sent_side == side and side in held and opposite not in held and not pose_disagrees
-                and turn_elapsed >= self.SMART_TURN_HOLD_MIN and fresh_after_press):
+                and turn_elapsed >= hold_min and fresh_after_press):
             return self._confirm_smart_turn(side, sent_at, now, frame_ts, player)
         if now < self._smart_turn_retry_at.get(side, 0.0):
             self._log_directional_wait("turn_retry_cooldown", now, player, live_count, detail=detail)
@@ -6724,7 +6735,7 @@ class AutoBot:
         self.kc.hold(side)
         if side in self.kc.get_pressed():
             self._smart_turn_next_press_at[side] = time.monotonic() + .30
-        hold_for = random.uniform(self.SMART_TURN_HOLD_MIN, self.SMART_TURN_HOLD_MAX)
+        hold_for = random.uniform(hold_min, hold_max)
         self._smart_turn_request = (now, hold_for)
         self._smart_turn_tries += 1
         self._log_directional_wait("turn_queued", now, player, live_count,
@@ -6935,7 +6946,7 @@ class AutoBot:
                     delay += hold + random.uniform(gap_low, gap_high)
                 extra_delays.append(delay)
         followup = (extra_key, tuple(extra_delays)) if extra_key else None
-        tap_release_at = None
+        tap_started_at = tap_release_at = None
         jump_time = self._jump_attack_steps(attack_key, count, gap_low=gap_low, gap_high=gap_high,
                                             followup=followup)
         if jump_time is not None:
@@ -6957,6 +6968,7 @@ class AutoBot:
                 delay += hold + random.uniform(gap_low, gap_high)
                 attack_delays.append(delay)
             try:
+                tap_started_at = time.monotonic()
                 tap_release_at = self.kc.tap(attack_key)
             except Exception:
                 pass
@@ -6967,14 +6979,20 @@ class AutoBot:
                 self.kc.commit_taps(extra_key, (release_delay + delay for delay in extra_delays))
                 release_delay += extra_delays[-1] + hold
         now = time.monotonic()
-        tail = random.uniform(gap_low, gap_high)
+        normal_interval = self.normal_attack_interval
         if (tap_release_at is not None and self.attack_pattern == "normal" and count == 1
-                and not (group_key or single_tap or extra_attacks)):
+                and not (group_key or extra_attacks) and (not single_tap or normal_interval is not None)):
             self._smart_burst_tap_end = max(now, tap_release_at)
-            tail *= .70
+            if normal_interval is None:
+                self._smart_burst_until = self._smart_burst_tap_end + random.uniform(gap_low, gap_high) * .30
+            else:
+                # 设置的是两次提交之间的时间，已包含本次按键时长。
+                target_at = tap_started_at + random.uniform(*normal_interval)
+                self._smart_burst_until = max(self._smart_burst_tap_end, target_at)
+                self._normal_next_single_attack_at = self._smart_burst_until
         else:
             self._smart_burst_tap_end = now + release_delay
-        self._smart_burst_until = self._smart_burst_tap_end + tail
+            self._smart_burst_until = self._smart_burst_tap_end + random.uniform(gap_low, gap_high)
         self._smart_tap_t = self._smart_burst_until
         return count
 
@@ -7362,9 +7380,14 @@ class AutoBot:
         capture_epoch: int | None
         edge_used: bool = False
 
+    def _smart_attack_ready_at(self):
+        if self.attack_pattern == "normal" and self.normal_attack_interval is not None:
+            return max(self._smart_tap_t, self._normal_next_single_attack_at)
+        return self._smart_tap_t
+
     def _recent_directional_contact(self, now, vision):
         contact = self._directional_contact
-        if (self.attack_pattern != "normal" or not self._smart_active or now < self._smart_tap_t
+        if (self.attack_pattern != "normal" or not self._smart_active or now < self._smart_attack_ready_at()
                 or self.st != self.CRUISE or self._jp_seq
                 or contact is None or not 0 <= now - contact.submitted_at <= .90
                 or contact.map_id != vision.get("map_id")
@@ -7846,7 +7869,8 @@ class AutoBot:
                 return {"event": "smart_turn"}
             self.kc.release("left")
             self.kc.release("right")
-            if now >= self._smart_tap_t:
+            attack_ready_at = self._smart_attack_ready_at()
+            if now >= attack_ready_at:
                 if group_mode:
                     evidence_stamp = evidence_packet["capture_ts"] if evidence_packet is not None else stamp
                     if not 0 <= time.time() - evidence_stamp <= .25:
@@ -7855,7 +7879,7 @@ class AutoBot:
                                           symmetric=symmetric_group, sticky=group_debounced, packet=evidence_packet)
             else:
                 self._log_directional_wait("tap_cooldown", now, player, len(eligible),
-                                           detail=f" remaining_ms={round((self._smart_tap_t - now) * 1000)}")
+                                           detail=f" remaining_ms={round((attack_ready_at - now) * 1000)}")
         else:
             # ★ 红框外的怪【分两种】：
             #   ① 上下层的怪永远不会走进红框 -> 完全不理，交回巡航（老行为，不变）
@@ -8004,6 +8028,7 @@ class AutoBot:
         self._reset_group_attack_debounce()
         self._smart_reset_turn()
         self._smart_verified_turn = None
+        self._normal_next_single_attack_at = 0.0
         self._smart_turn_retry_at.clear()
         self._smart_turn_next_press_at.clear()
         self._directional_wait_log_at.clear()
@@ -11640,6 +11665,8 @@ class App:
         self.bot.set_attack_pattern(self.cfg.get("attack_pattern"),
                                     self.cfg.get("jump_attack_delay_min"),
                                     self.cfg.get("jump_attack_delay_max"))
+        normal_interval = self.cfg["normal_attack_interval"]
+        self.bot.normal_attack_interval = tuple(normal_interval) if normal_interval is not None else None
         # ★ 2026-10-03（审查 P3-2，复核确认为真）：AutoBot 自己没有 cfg 属性，
         #   而 _climb_top_tol 里读 self.cfg -> AttributeError 被 except 吞掉 ->
         #   配置项 climb_top_tol_px **配了也没用**。这里把 App 的 cfg 交给它。
@@ -12534,6 +12561,27 @@ class App:
             tk.Label(jump_delay_row, text=separator, bg=Theme.BG, fg=Theme.TEXT2,
                      font=("Microsoft YaHei", 9)).pack(side="left")
         self.attack_pattern_var.trace_add("write", self._on_attack_pattern_change)
+
+        normal_interval_row = tk.Frame(rcf, bg=Theme.BG)
+        normal_interval_row.pack(fill="x", padx=2, pady=(0, 3))
+        low, high = self.bot.normal_attack_interval or ("", "")
+        self.normal_attack_interval_low_var = tk.StringVar(value=str(low))
+        self.normal_attack_interval_high_var = tk.StringVar(value=str(high))
+        tk.Label(normal_interval_row, text="单次出手间隔", bg=Theme.BG, fg=Theme.TEXT,
+                 font=("Microsoft YaHei", 9)).pack(side="left")
+        for variable, separator in ((self.normal_attack_interval_low_var, "至"),
+                                    (self.normal_attack_interval_high_var, "秒")):
+            entry = tk.Entry(normal_interval_row, textvariable=variable, width=5, justify="center",
+                             bg=Theme.SURFACE, fg=Theme.TEXT, insertbackground=Theme.TEXT)
+            entry.pack(side="left", padx=(6, 3))
+            entry.bind("<FocusOut>", self._apply_normal_attack_interval)
+            entry.bind("<Return>", self._apply_normal_attack_interval)
+            tk.Label(normal_interval_row, text=separator, bg=Theme.BG, fg=Theme.TEXT2,
+                     font=("Microsoft YaHei", 9)).pack(side="left")
+        self.normal_attack_interval_notice = tk.Label(normal_interval_row, text="留空自动 · 仅普通单次",
+                                                      bg=Theme.BG, fg=Theme.TEXT2, font=("Microsoft YaHei", 9))
+        self.normal_attack_interval_notice.pack(side="left", padx=(7, 0))
+
         # 掉血后，在下一轮智能攻击中按指定键。
         _haf = tk.Frame(rcf, bg=Theme.BG); _haf.pack(fill="x", padx=2, pady=(0, 4))
         self.hp_attack_on_var = tk.BooleanVar(value=bool(self.cfg.get("hp_attack_on", False)))
@@ -18894,6 +18942,20 @@ class App:
         self.jump_attack_high_var.set(str(high))
         save_config(self.cfg)
 
+    def _apply_normal_attack_interval(self, _event=None, *, save=True):
+        values = (self.normal_attack_interval_low_var.get().strip(),
+                  self.normal_attack_interval_high_var.get().strip())
+        bounds = _parse_fast_move_cooldown(values)
+        if any(values) and bounds is None:
+            self.normal_attack_interval_notice.config(text="两项填正数，最短 ≤ 最长", fg=Theme.WARN)
+            return
+        self.normal_attack_interval_notice.config(text="留空自动 · 仅普通单次", fg=Theme.TEXT2)
+        if self.bot.normal_attack_interval != bounds:
+            self.bot.normal_attack_interval = bounds
+            self.cfg["normal_attack_interval"] = list(bounds) if bounds is not None else None
+            if save:
+                save_config(self.cfg)
+
     def _collect_key_settings(self):
         self.cfg["attack"] = self.akey.get()
         if self._atk2_visible:
@@ -18942,6 +19004,7 @@ class App:
         for mode in self._fast_move_cooldown_fields:
             self._apply_fast_move_cooldown(mode, save=False)
         self._apply_attack_pattern_settings()
+        self._apply_normal_attack_interval(save=False)
         self.cfg["fast_move"] = (self.fast_move_var.get() == "开")
         self.cfg["move_type"] = self.move_type_var.get()
         try:

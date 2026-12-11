@@ -936,7 +936,7 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         sim = Simulation(9346)
         bot = sim.bot
         bot.set_attack_pattern("normal", .1, .2)
-        bot.SMART_TURN_HOLD_MIN = bot.SMART_TURN_HOLD_MAX = .10
+        bot.SMART_NORMAL_TURN_HOLD_MIN = bot.SMART_NORMAL_TURN_HOLD_MAX = .10
 
         sim.observe("left", 46)
         self.assertEqual(sim.keys.direction_presses, ["right"])
@@ -1773,6 +1773,53 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         self.assertEqual(len(sim.keys.board_commands), 1)
         self.assertEqual(sim.keys.direction_presses, [sim.side])
 
+    def test_configured_single_interval_survives_a_target_switch(self):
+        sim = Simulation(9181)
+        bot = sim.bot
+        bot.set_attack_pattern("normal", .12, .21)
+        bot.SMART_ATTACK_TIMES = 1
+        bot.normal_attack_interval = (.55, .55)
+        tap = sim.keys.tap
+
+        def tap_and_report_release(key):
+            tap(key)
+            return sim.clock.now + .14
+
+        sim.keys.tap = tap_and_report_release
+        offset = sim.sign * 42
+        sim.observe(other(sim.side), offset)
+        sim.observe(sim.side, offset, span=.17)
+        first_attack_at = sim.clock.now
+        self.assertEqual(sim.keys.attacks, [sim.side])
+        self.assertAlmostEqual(bot._normal_next_single_attack_at, first_attack_at + .55)
+
+        sim.observe(sim.side, -offset, span=.11)
+        self.assertEqual(sim.keys.direction_presses, [sim.side, other(sim.side)])
+        sim.observe(other(sim.side), -offset, span=.15)
+        self.assertEqual(sim.keys.attacks, [sim.side])
+        sim.observe(other(sim.side), -offset, span=.27)
+        self.assertEqual(sim.keys.attacks, [sim.side])
+        sim.observe(other(sim.side), -offset, span=.03)
+        self.assertEqual(sim.keys.attacks, [sim.side, other(sim.side)])
+
+    def test_normal_short_turn_still_waits_for_a_fresh_post_ack_frame(self):
+        sim = Simulation(9173)
+        bot = sim.bot
+        bot.set_attack_pattern("normal", .12, .21)
+        offset = sim.sign * 42
+        sim.observe(other(sim.side), offset)
+        requested_at, hold = bot._smart_turn_request
+        self.assertGreaterEqual(hold, .07)
+        self.assertLessEqual(hold, .13)
+
+        sim.observe(sim.side, offset, span=.05)
+        self.assertFalse(sim.keys.attacks)
+        sim.observe(sim.side, offset, span=.024, captured_at=requested_at + .02)
+        self.assertFalse(sim.keys.attacks)
+        sim.observe(sim.side, offset, span=.008)
+        self.assertEqual(sim.keys.attacks, [sim.side])
+        self.assertFalse(sim.keys.held & HORIZONTAL)
+
     def test_normal_turn_can_finish_at_minimum_with_fresh_reliable_pose_after_ack(self):
         cases = ("confirmed", "unknown", "opposite", "weak", "stale", "unacknowledged", "jump pattern")
         for condition in cases:
@@ -1781,7 +1828,7 @@ class CombatHandoffSimulationTest(unittest.TestCase):
                 bot = sim.bot
                 bot.set_attack_pattern("jump" if condition == "jump pattern" else "normal", .12, .21)
                 bot.SMART_ATTACK_TIMES = 1
-                bot.SMART_TURN_HOLD_MIN = .10
+                bot.SMART_NORMAL_TURN_HOLD_MIN = .10
                 offset = sim.sign * 42
                 sim.observe(other(sim.side), offset)
                 requested_at, _ = bot._smart_turn_request
@@ -1825,7 +1872,7 @@ class CombatHandoffSimulationTest(unittest.TestCase):
                 bot = sim.bot
                 bot.set_attack_pattern("normal", .12, .21)
                 bot.SMART_ATTACK_TIMES = 1
-                bot.SMART_TURN_HOLD_MIN = bot.SMART_TURN_HOLD_MAX = .10
+                bot.SMART_NORMAL_TURN_HOLD_MIN = bot.SMART_NORMAL_TURN_HOLD_MAX = .10
                 offset = sim.sign * 42
                 sim.observe(other(sim.side), offset)
                 ack_at = sim.keys.ack[1]
@@ -1897,7 +1944,7 @@ class CombatHandoffSimulationTest(unittest.TestCase):
                 sim = Simulation(9197)
                 bot = sim.bot
                 bot.set_attack_pattern("normal", .12, .21)
-                bot.SMART_TURN_HOLD_MIN = bot.SMART_TURN_HOLD_MAX = .12
+                bot.SMART_NORMAL_TURN_HOLD_MIN = bot.SMART_NORMAL_TURN_HOLD_MAX = .12
                 offset = sim.sign * 42
                 data = {"map_id": "map", "timing": {"capture_epoch": 1}}
                 if outcome in ("same world", "moved in world"):
@@ -1948,7 +1995,7 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         sim = Simulation(9198)
         bot = sim.bot
         bot.set_attack_pattern("normal", .12, .21)
-        bot.SMART_TURN_HOLD_MIN = bot.SMART_TURN_HOLD_MAX = .12
+        bot.SMART_NORMAL_TURN_HOLD_MIN = bot.SMART_NORMAL_TURN_HOLD_MAX = .12
         offset = sim.sign * 42
         logs = []
         bot.log = logs.append
@@ -1975,7 +2022,7 @@ class CombatHandoffSimulationTest(unittest.TestCase):
                 bot = sim.bot
                 bot.set_attack_pattern("normal", .12, .21)
                 bot.SMART_ATTACK_TIMES = 1
-                bot.SMART_TURN_HOLD_MIN = bot.SMART_TURN_HOLD_MAX = .10
+                bot.SMART_NORMAL_TURN_HOLD_MIN = bot.SMART_NORMAL_TURN_HOLD_MAX = .10
 
                 sim.observe(side, offset)
                 sim.observe(side, offset, span=.17)
@@ -1989,7 +2036,7 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         bot = sim.bot
         bot.set_attack_pattern("normal", .12, .21)
         bot.SMART_ATTACK_TIMES = 1
-        bot.SMART_TURN_HOLD_MIN = bot.SMART_TURN_HOLD_MAX = .10
+        bot.SMART_NORMAL_TURN_HOLD_MIN = bot.SMART_NORMAL_TURN_HOLD_MAX = .10
         bot.hp_attack_on = True
         bot.hp_attack_times = 2
         bot.notify_hp_drop()
