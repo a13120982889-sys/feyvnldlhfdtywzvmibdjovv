@@ -4802,7 +4802,7 @@ class DetectionThread(threading.Thread):
             try:
                 dot_sample_at = time.monotonic()
                 frame = Capture.begin_detection_tick()
-                latest_sample = getattr(Capture._frame_source, "wait_for_new_sample", None)
+                latest_sample = getattr(getattr(Capture, "_frame_source", None), "wait_for_new_sample", None)
                 sample = latest_sample(None, timeout=0.) if frame is not None and latest_sample is not None else None
                 try:
                     if frame is None and Capture.using_frame_source():
@@ -5310,6 +5310,8 @@ class AutoBot:
         self._dir_watch = None
         self._dot_sample_at = 0.0
         self._dot_confidence = 0.0
+        self._patrol_bounds_probe = None
+        self._patrol_return_side = None
         self._subway_recovery_terrain = None
         self._subway_recovery_deadline = None
         self._route_recovery_terrain = None
@@ -5519,6 +5521,8 @@ class AutoBot:
         self._recorded_visited = set()
         self._recorded_direction = 1
         self._recorded_drop_near = None
+        self._patrol_bounds_probe = None
+        self._patrol_return_side = None
         self.thresh = self.ARRIVE_X_THRESHOLD
         # ★ 下跳"已对齐"判据必须和 _state_jump_down 的到点容差(ARRIVE_X_THRESHOLD)一致：
         #   原来这里写死 5，而 _state_jump_down 用 4 -> |dx| 正好 =5 时"以为没对齐、
@@ -10335,6 +10339,90 @@ class AutoBot:
                                         f" dot=({x},{y}) world=({world_x:.0f},{dot_world_y:.0f})"))
         return True
 
+    def _patrol_lane_bounds(self, y):
+        if not self.tgt or not self.layers:
+            return None
+        layer = self._layer_of(y)
+        if layer != self._layer_of(self.tgt[1]):
+            return None
+        points = [(x, py) for x, py in self.layers[layer].get("waypoints", ())
+                  if math.isfinite(x) and math.isfinite(py) and self._layer_of(py) == layer]
+        if len(points) < 2:
+            return None
+        xs, ys = zip(*points)
+        left, right = min(xs), max(xs)
+        if left >= right or not min(ys) - 3 <= y <= max(ys) + 2:
+            return None
+        return layer, left, right
+
+    def _patrol_bounds_return(self, ok, point):
+        now = time.monotonic()
+        returning = self._patrol_return_side
+        if (self.st != self.CRUISE or self.sub_st != self.NAV_HORIZ or self.stand_mode
+                or self._jp_seq or self.kc.board_jump_active()
+                or now < max(self._attack_jump_until, self._stand_attack_jump_until)
+                or {"up", "down"}.intersection(self.kc.get_pressed())):
+            # Vertical navigation and committed jumps already own the keys.
+            self._patrol_bounds_probe = self._patrol_return_side = None
+            return None
+        if now < max(self._route_recovery_next_at, self._buff_cast_until, self._directional_edge_until):
+            self._patrol_bounds_probe = None
+            if returning is not None:
+                self.kc.release(returning)
+            self._patrol_return_side = None
+            return None
+        stamp = self._dot_sample_at
+        if (not ok or not point or any(v is None or not math.isfinite(v) for v in point)
+                or not .70 <= self._dot_confidence <= 1. or not 0 <= now - stamp <= .25):
+            self._patrol_bounds_probe = None
+            if returning is not None:
+                self.kc.release(returning)
+                return {"event": "route_bounds_wait_position"}
+            return None
+        x, y = point
+        bounds = self._patrol_lane_bounds(y)
+        if bounds is not None:
+            layer, left, right = bounds
+            dx = left - x if x < left else right - x if x > right else 0.
+            side = "right" if dx > 0 else "left"
+        if bounds is None or abs(dx) <= (1. if returning == side else 2.):
+            self._patrol_bounds_probe = self._patrol_return_side = None
+            if returning is not None:
+                self.kc.release(returning)
+            return None
+
+        scope = layer, left, right, side
+        probe = self._patrol_bounds_probe
+        confirmed = False
+        if probe is not None and probe[0] == scope:
+            _, before, previous_x, previous_y, established = probe
+            if stamp == before:
+                confirmed = established
+            elif 0 < stamp - before <= .25:
+                confirmed = abs(x - previous_x) <= 10 and abs(y - previous_y) <= 1
+        self._patrol_bounds_probe = (scope, stamp, x, y, confirmed)
+        if not confirmed:
+            if returning is not None:
+                self.kc.release(returning)
+                return {"event": "route_bounds_wait_position"}
+            return None
+        if returning is not None and returning != side:
+            self.kc.release(returning)
+        self._patrol_return_side = side
+        if now < max(getattr(self, "_smart_burst_tap_end", 0.), self._normal_turn_attack_until):
+            self.kc.release("left")
+            self.kc.release("right")
+            return {"event": "route_bounds_wait_attack"}
+        if (self._smart_active or self._smart_role_wait_deadline is not None
+                or self._smart_turn_request is not None or self._smart_released_turn is not None):
+            self._smart_exit(None, turn_reason="route_bounds_return")
+        self._nav_pause_t = 0.
+        if self._check_stuck(x, y, now):
+            self._patrol_bounds_probe = self._patrol_return_side = None
+            return {"event": "enter_stuck"}
+        self._do_horiz_nav(dx, tolerance=1, allow_dash=False)
+        return {"event": "route_bounds_return"}
+
     def _cruise(self, ok, p):
         r = {"event":"cruising"}
         if self.stand_mode and self._stand_attack_jump_until > time.monotonic():
@@ -10573,6 +10661,10 @@ class AutoBot:
             if self.lost_t and time.monotonic() - self.lost_t > self.LOST_RESET_TIMEOUT:
                 self._enter_nav_horiz()
             return {"event": "jump_wait_position"}
+
+        patrol_return = self._patrol_bounds_return(ok, p)
+        if patrol_return is not None:
+            return patrol_return
 
         # 智能打怪覆盖层：优先接管（面向怪物+攻击），未接管则继续导航
         #   ★★ 爬绳状态是**硬闸**（用户要求）：人一旦进入爬绳状态，

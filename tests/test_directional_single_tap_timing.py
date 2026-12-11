@@ -61,6 +61,7 @@ class DirectionalSingleTapTimingTest(unittest.TestCase):
             ATK_BURST_GAP_MAX=.70,
             normal_attack_interval=None,
             _normal_next_single_attack_at=0.,
+            _normal_turn_attack_until=0.,
         )
 
     def test_uses_single_directional_taps_scheduled_release_plus_scaled_gap(self):
@@ -74,6 +75,7 @@ class DirectionalSingleTapTimingTest(unittest.TestCase):
         self.assertEqual(self.bot._smart_burst_tap_end, release_at)
         self.assertAlmostEqual(self.bot._smart_tap_t, 42.30)
         self.assertEqual(self.bot._smart_tap_t, self.bot._smart_burst_until)
+        self.assertAlmostEqual(self.bot._normal_turn_attack_until, 42.30)
 
     def test_scales_custom_gap_endpoints(self):
         self.bot.ATK_BURST_GAP_MIN = .40

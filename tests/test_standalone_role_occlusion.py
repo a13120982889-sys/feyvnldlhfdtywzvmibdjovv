@@ -64,6 +64,109 @@ class StandaloneRoleOcclusionTests(TestCase):
             packet["prior"].update(self.world_prior)
         return frame, packet
 
+    def _seed_world_screen_observation(self):
+        maps = {map_id: {"map_id": int(map_id)} for map_id in ("1", "2")}
+        self.tracker.geometry = SimpleNamespace(get=maps.get, close=Mock())
+        self.world = 0.
+        self.world_context = dict(world_basis=("test", 1, (3, 60, 99, 123)), steps=(8., 8.),
+                                  horizontal_moving=True)
+        self.world_prior = dict(screen=FEET, anchor_age=0., source="background_flow",
+                                yellow_moving=(True, False))
+        self.packet["camera_diagnostics"] = dict(flow_epoch=7, flow_valid=True, flow_at=9.95,
+                                                  flow_offset=(10., 0.), flow_quality=.85)
+        self.packet.update(yellow=True, observed=True)
+        return self.tracker.update(self.frame, 10., map_id="1", confirmed_map_id="1", stream_epoch=14,
+                                   direction=1, movement_active=True)
+
+    def _moving_world_observation(self, age, *, dx=80., dy=0., camera_dx=-8., direction=1,
+                                  camera_changes=None, prior_changes=None, context_changes=None,
+                                  map_id="1", stream_epoch=14, world_available=True, movement_active=True):
+        now = 10. + age
+        world = (200. + dx, 300. + dy)
+        history = ((now - .10, (world[0] - direction * 10., world[1])),
+                   (now - .05, (world[0] - direction * 5., world[1])), (now, world))
+        self.world = 0. if world_available else None
+        self.world_context.update(world=world, **(context_changes or {}))
+        self.world_prior.update(screen=(FEET[0] + dx + camera_dx, FEET[1] + dy), anchor_age=age,
+                                recent_raw_world=history)
+        self.world_prior.update(prior_changes or {})
+        self.packet["camera_diagnostics"] = dict(flow_epoch=7, flow_valid=True, flow_at=now - .04,
+                                                  flow_offset=(10. + camera_dx, 0.), flow_quality=.85)
+        self.packet["camera_diagnostics"].update(camera_changes or {})
+        self.packet["observed"] = False
+        return self.tracker.update(self.flash, now, map_id=map_id, confirmed_map_id=map_id,
+                                   stream_epoch=stream_epoch, direction=direction, movement_active=movement_active)
+
+    def test_short_moving_world_projection_only_keeps_the_display_updated(self):
+        self.assertEqual(self._seed_world_screen_observation().bbox, BODY)
+        for age, dx, camera_dx in ((.30, 80., -8.), (.58, 115., -40.), (1., 155., -25.)):
+            with self.subTest(age=age):
+                result = self._moving_world_observation(age, dx=dx, camera_dx=camera_dx)
+                self.assertEqual(result.prediction_source, "world")
+                self.assertEqual(result.predicted_feet, (FEET[0] + dx + camera_dx, FEET[1]))
+                self.assertEqual(result.last_bbox, BODY)
+                self.assertEqual(result.estimate_diagnostic.reason, "moving_world_observation")
+                self.assertEqual(result.estimate_diagnostic.limit_s, 1.)
+                self.assertIsNone(result.bbox)
+                self.assertIsNone(result.feet)
+                self.assertIsNone(result.minimap_world_sample)
+                self.assertIsNone(result.world_prediction_age_s)
+                self.assertIsNone(result.lost_stationary_owner)
+                self.assertEqual(result.facing, "")
+                self.assertEqual(self.tracker.last_lock, 10.)
+        expired = self._moving_world_observation(1.01)
+        self.assertIsNone(expired.last_bbox)
+        self.assertIsNone(expired.predicted_feet)
+
+    def test_idle_projection_uses_the_same_display_only_path_before_visual_recovery(self):
+        self.assertEqual(self._seed_world_screen_observation().bbox, BODY)
+        result = self._moving_world_observation(.45, dx=2., camera_dx=-1., direction=0,
+                                                movement_active=False,
+                                                context_changes={"horizontal_moving": False})
+        self.assertEqual(result.estimate_diagnostic.reason, "moving_world_observation")
+        self.assertEqual(result.predicted_feet, (FEET[0] + 1, FEET[1]))
+        self.assertIsNone(result.minimap_world_sample)
+        self.packet["observed"] = True
+        confirmed = self.tracker.update(self.frame, 10.50, map_id="1", confirmed_map_id="1", stream_epoch=14)
+        self.assertEqual((confirmed.bbox, confirmed.feet), (BODY, FEET))
+        self.assertEqual(confirmed.minimap_world_sample, (10.50, 202., 300.))
+
+    def test_moving_world_projection_requires_same_scope_fresh_camera_and_plausible_position(self):
+        cases = (
+            ("map changed", dict(map_id="2")),
+            ("capture epoch changed", dict(stream_epoch=15)),
+            ("world alignment changed", dict(context_changes={"world_basis": ("different",)})),
+            ("camera reset", dict(camera_changes={"flow_epoch": 8})),
+            ("flow stale", dict(camera_changes={"flow_at": 10.10})),
+            ("flow not trusted", dict(camera_changes={"flow_valid": False})),
+            ("weak camera flow", dict(camera_changes={"flow_quality": .3})),
+            ("scale changed", dict(context_changes={"world_screen_scale": 1.2})),
+            ("follow without flow", dict(prior_changes={"source": "map_follow"})),
+            ("different visual anchor", dict(prior_changes={"anchor_age": .05})),
+            ("projection disagreement", dict(prior_changes={"screen": (140., 139.)})),
+            ("platform change", dict(dy=12.)),
+            ("vertical input", dict(direction=0)),
+            ("opposite travel", dict(dx=-48., camera_dx=0.)),
+            ("opposite recent motion", dict(prior_changes={
+                "recent_raw_world": ((10.20, (300., 300.)), (10.25, (290., 300.)), (10.30, (280., 300.))),
+            })),
+            ("unexplained world jump", dict(dx=125., camera_dx=-55.)),
+            ("unexplained camera jump", dict(dx=70., camera_dx=120.)),
+            ("old world sample", dict(context_changes={"observed_at": 10.25})),
+            ("missing fresh world", dict(world_available=False)),
+            ("missing recent history", dict(prior_changes={"recent_raw_world": ()})),
+        )
+        for label, arguments in cases:
+            with self.subTest(case=label):
+                self.tracker._clear_position()
+                self.tracker.calibration_scope = None
+                self.assertEqual(self._seed_world_screen_observation().bbox, BODY)
+                result = self._moving_world_observation(.30, **arguments)
+                self.assertIsNone(result.bbox)
+                self.assertIsNone(result.last_bbox)
+                self.assertIsNone(result.predicted_feet)
+                self.assertNotEqual(result.estimate_diagnostic.reason, "moving_world_observation")
+
     def test_capture_not_new_holds_four_frames_without_renewing_world_or_crossing_scope(self):
         with patch("vision_module.standalone_role.time.monotonic", return_value=50.) as wall:
             self._configure_combat_jitter()

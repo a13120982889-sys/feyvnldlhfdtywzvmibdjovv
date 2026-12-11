@@ -99,6 +99,8 @@ _CONFIRMED_WORLD_ANCHOR_GRACE = .25
 _COMBAT_OUTLIER_PX = 2.
 _SHORT_EXCURSION_MAX_VERTICAL_PX = 1.
 _SHORT_EXCURSION_MAX_SCREEN_SHIFT = 34.
+_WORLD_OBSERVATION_SECONDS = 1.
+_WORLD_OBSERVATION_MAX_SPEED = 260.
 _LOST_STATIONARY_MAX_SCREEN_SHIFT = 16.
 _SUBWAY_WRAITH_MAP = "010003068"
 
@@ -151,6 +153,16 @@ class _FacingWalk:
     samples: int = 1
 
 
+@dataclass(frozen=True)
+class _WorldScreenAnchor:
+    basis: tuple
+    world: tuple
+    feet: tuple
+    scale: float
+    flow_epoch: int
+    flow_offset: tuple
+
+
 class StandaloneRoleTracker:
     def __init__(self, assets, geometry=None, *, logger=None, refresh_appearance=False):
         self.assets = assets
@@ -187,6 +199,7 @@ class StandaloneRoleTracker:
                                          walk.direction if walk else 0, walk=walk,
                                          previous_labels=old_labels if old_labels else None)
         self._stationary_world_anchor = self._settling_world_anchor = None
+        self._world_screen_anchor = None
         self.last_named = self.last_lock = self.last_facing_at = float("-inf")
         self.last_facing = ""
 
@@ -622,8 +635,83 @@ class StandaloneRoleTracker:
         x, y = point
         return (round(x - width / 2), round(y - height), width, height), max(age, anchor_age)
 
+    @staticmethod
+    def _world_screen_sample(context, prior, camera, native_stamp):
+        basis = context.get("map_id"), context.get("world_basis")
+        epoch, offset = camera.get("flow_epoch"), camera.get("flow_offset")
+        flow_at, quality = camera.get("flow_at"), camera.get("flow_quality")
+        scale = context.get("world_screen_scale", 1.)
+        if (basis[1] is None or epoch is None or not camera.get("flow_valid")
+                or not isinstance(offset, (tuple, list)) or len(offset) != 2
+                or not all(math.isfinite(value) for value in offset)
+                or not isinstance(flow_at, (float, int)) or not 0 <= native_stamp - flow_at <= .15
+                or not isinstance(quality, (float, int)) or not .55 <= quality <= 1.
+                or not isinstance(scale, (float, int)) or not .1 <= scale <= 32.
+                or prior.get("frame_at") != native_stamp or not prior.get("anchored")
+                or not prior.get("estimated") or prior.get("conflicted")):
+            return None
+        return basis, tuple(context["world"]), scale, epoch, tuple(offset)
+
+    def _world_observation_pose(self, frame, now, packet, prior, *, direction, movement_active):
+        anchor = self._world_screen_anchor
+        age = now - self.last_lock
+        if anchor is None or not _OCCLUSION_SECONDS < age <= _WORLD_OBSERVATION_SECONDS:
+            return None
+        native_stamp = now + self.clock_offset
+        context = packet["world_context"]
+        sample = self._world_screen_sample(context, prior, packet.get("camera_diagnostics") or {}, native_stamp)
+        prior_age = prior.get("anchor_age")
+        if (sample is None or not isinstance(prior_age, (float, int)) or not math.isfinite(prior_age)
+                or abs(prior_age - age) > .03
+                or prior.get("source") not in ("background_flow", "world_stationary")):
+            return None
+        basis, world, scale, epoch, flow = sample
+        if (basis, scale, epoch) != (anchor.basis, anchor.scale, anchor.flow_epoch):
+            return None
+        if direction not in (-1, 0, 1) or bool(direction) != bool(movement_active):
+            return None
+        steps = context.get("steps", (1., 1.))
+        if len(steps) != 2 or not all(math.isfinite(step) and step > 0 for step in steps):
+            return None
+        history = prior.get("recent_raw_world") or ()
+        if (len(history) < 2 or history[-1] != (native_stamp, world)
+                or not 0 < native_stamp - history[0][0] <= .25
+                or any(not 0 < right[0] - left[0] <= .15 for left, right in zip(history, history[1:]))):
+            return None
+        dx, dy = (current - base for current, base in zip(world, anchor.world))
+        camera_dx, camera_dy = (current - base for current, base in zip(flow, anchor.flow_offset))
+        # This projection supports one horizontal band. A change of platform
+        # needs a new confirmed screen anchor even if the yellow dot survives.
+        height_limit = min(6., steps[1] * .5)
+        if (abs(dy) > height_limit or any(abs(point[1] - anchor.world[1]) > height_limit for _, point in history)
+                or abs(camera_dy) > 10. or (prior.get("yellow_moving") or (False, False))[1]):
+            return None
+        tolerance = min(24., max(4., steps[0] * 1.25))
+        if (abs(dx) > _WORLD_OBSERVATION_MAX_SPEED * age + tolerance
+                or abs(camera_dx) > 18. + _WORLD_OBSERVATION_MAX_SPEED * age * scale):
+            return None
+        if direction:
+            recent_dx = world[0] - history[0][1][0]
+            if (direction * dx < -tolerance or direction * recent_dx < -tolerance
+                    or any(abs(right[1][0] - left[1][0]) >
+                           tolerance + _WORLD_OBSERVATION_MAX_SPEED * (right[0] - left[0])
+                           for left, right in zip(history, history[1:]))):
+                return None
+        elif context.get("horizontal_moving") is not False or abs(dx) > tolerance * .6 or abs(camera_dx) > 14.:
+            return None
+        point = (anchor.feet[0] + dx * scale + camera_dx, anchor.feet[1] + dy * scale + camera_dy)
+        prior_point = prior.get("screen")
+        height, width = frame.shape[:2]
+        agreement = min(36., max(18., max(steps) * scale * 1.5))
+        if (not (0 <= point[0] < width and 0 <= point[1] < height)
+                or prior_point is None or not all(math.isfinite(value) for value in prior_point)
+                or math.dist(point, prior_point) > agreement):
+            return None
+        return point
+
     def _occluded(self, frame, now, packet, prior, *, stationary_symmetric_combat=False,
-                  stationary_directional_combat=False, direction=0, movement_active=False):
+                  stationary_directional_combat=False, direction=0, movement_active=False,
+                  fresh_native_world=False):
         age = now - self.last_lock
         directional = stationary_directional_combat and not stationary_symmetric_combat
         stationary_blocker = ""
@@ -837,6 +925,15 @@ class StandaloneRoleTracker:
                 stationary_blocker = "directional_stationary_anchor_unavailable"
             if stationary_blocker or world_blocker:
                 max_age = _OCCLUSION_SECONDS
+        if (fresh_native_world and extended and lost_owner is None
+                and (age > max_age or world_blocker or stationary_blocker)):
+            observed = self._world_observation_pose(frame, now, packet, prior, direction=direction,
+                                                    movement_active=movement_active)
+            if observed is not None:
+                max_age = _WORLD_OBSERVATION_SECONDS
+                trace["applied_projected_feet"] = observed
+                return estimate("moving_world_observation", last_bbox=self.last_box,
+                                predicted_feet=observed, prediction_source="world")
         if not age <= max_age:
             return estimate("short_window_expired" if max_age == _OCCLUSION_SECONDS else "world_window_expired",
                             lost_stationary_owner=lost_owner)
@@ -974,7 +1071,8 @@ class StandaloneRoleTracker:
                                    for value in (confirmed_map_id, geometry.get("map_id"), context.get("map_id"))))
             occluded = self._occluded(
                 frame, now, packet, prior, stationary_symmetric_combat=stationary_symmetric_combat,
-                stationary_directional_combat=directional, direction=direction, movement_active=movement_active)
+                stationary_directional_combat=directional, direction=direction, movement_active=movement_active,
+                fresh_native_world=fresh_native_world)
             occlusion_diagnostic = occluded["estimate_diagnostic"]
             if (not facing_confirmed and len(self._walking_template_labels) < 2
                     and (walk is not None or direction in (-1, 1))):
@@ -982,13 +1080,23 @@ class StandaloneRoleTracker:
                 self._log_facing_calibration(now, "walk_reset" if walk else "sample", "role_unconfirmed",
                                              side, walk=walk, detail=f" estimate_reason={occlusion_diagnostic.reason}")
             if (occlusion_diagnostic.stationary_blocker == "minimap_outlier_pending"
-                    or occlusion_diagnostic.reason in ("stationary_anchor_hold", "minimap_excursion_pending")):
+                    or occlusion_diagnostic.reason in ("stationary_anchor_hold", "minimap_excursion_pending",
+                                                        "moving_world_observation")):
                 options["minimap_world_sample"] = None
             return RoleObservation(**occluded, **options)
         self.last_box = tuple(bbox)
         self.last_lock = now
         feet = tuple(feet)
         self.motion_reference = frame, feet
+        camera = packet.get("camera_diagnostics") or {}
+        anchor_age = prior.get("anchor_age")
+        sample = (self._world_screen_sample(context, prior, camera, native_stamp)
+                  if fresh_native_world and isinstance(anchor_age, (float, int)) and 0 <= anchor_age <= .03
+                  else None)
+        self._world_screen_anchor = None
+        if sample is not None:
+            basis, world, scale, epoch, flow = sample
+            self._world_screen_anchor = _WorldScreenAnchor(basis, world, feet, scale, epoch, flow)
         previous_anchor = self._stationary_world_anchor
         self._stationary_world_anchor = self._settling_world_anchor = None
         if not direction and context.get("horizontal_moving") is not True:

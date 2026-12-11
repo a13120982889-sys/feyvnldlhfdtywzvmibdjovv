@@ -1642,6 +1642,7 @@ class VisionPanel:
         return (
             getattr(diagnostic, "reason", "") in (
                 "capture_not_new", "stationary_anchor_hold", "minimap_excursion_pending",
+                "moving_world_observation",
             )
             or getattr(diagnostic, "stationary_blocker", "") == "minimap_outlier_pending"
         )

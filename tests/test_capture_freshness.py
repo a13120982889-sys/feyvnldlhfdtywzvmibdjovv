@@ -354,6 +354,12 @@ class CaptureConsumerTests(TestCase):
                 self.assertLessEqual(timing["yolo_ready_ns"], timing["published_ns"])
 
     def test_provisional_excursion_keeps_frame_13029_boxes_in_preview_only(self):
+        self._assert_provisional_position_is_preview_only("minimap_excursion_pending", "held")
+
+    def test_moving_world_projection_cannot_publish_combat_evidence_or_world_pose(self):
+        self._assert_provisional_position_is_preview_only("moving_world_observation", "world")
+
+    def _assert_provisional_position_is_preview_only(self, reason, prediction_source):
         from vision_module.standalone_role import RoleEstimateDiagnostic
         from vision_module.vision_panel import PlayerState, VisionPanel
 
@@ -365,9 +371,10 @@ class CaptureConsumerTests(TestCase):
         map_id = "010004134"
         state = PlayerState(
             locked=True, predicted=True, last_confirmed_bbox=confirmed_box,
-            predicted_feet=(721, 576), prediction_source="held",
+            predicted_feet=(721, 576), prediction_source=prediction_source,
             minimap_world_sample=(now, 100., 200.),
-            estimate_diagnostic=RoleEstimateDiagnostic("minimap_excursion_pending"),
+            world_prediction_age_s=.14 if prediction_source == "world" else None,
+            estimate_diagnostic=RoleEstimateDiagnostic(reason),
         )
         stop = Event()
         published = []
@@ -410,6 +417,8 @@ class CaptureConsumerTests(TestCase):
         self.assertTrue(result["provisional_role_frame"])
         self.assertEqual(result["player"].last_confirmed_bbox, confirmed_box)
         self.assertEqual(result["player"].predicted_feet, state.predicted_feet)
+        self.assertEqual(result["player"].prediction_source, prediction_source)
+        self.assertIsNone(result["player"].world_prediction_age_s)
         self.assertIsNone(result["player"].minimap_world_sample)
         self.assertIsNone(result["minimap_world_sample"])
         self.assertTrue(result["group_observation_required"])
