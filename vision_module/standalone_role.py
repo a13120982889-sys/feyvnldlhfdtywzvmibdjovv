@@ -17,7 +17,7 @@ from .cw_minimap import observe_yellow_dot
 from .maple_auto_feature import build_calibration_feature
 from .maple_auto_identity import AutoRoleIdentity
 from .maple_role_motion import predict_actor_feet
-from .player_localization_standalone.player_localization_lab.locator import PlayerLocator
+from .player_localization_standalone.player_localization_lab.locator import PlayerLocator, VisualReacquireAnchor
 from .player_localization_standalone.src.vision.player_camera_prior import PlayerCameraPrior
 from .player_localization_standalone.src.vision.player_localizer import (
     FACING_SWITCH_MIN_MARGIN, FACING_SWITCH_MIN_SCORE,
@@ -244,6 +244,9 @@ class StandaloneRoleTracker:
         self._clear_stationary_anchor(reason, now=now)
         self._projection_history.clear()
         self._confirmed_projection_sample = None
+        self._visual_reacquire_anchor = None
+        self._visual_reacquire_logged_at = None
+        self._visual_reacquire_events = set()
         self._world_screen_anchor = None
         self._last_world_projection = None
         self._stationary_anchor_revoked = False
@@ -1329,6 +1332,7 @@ class StandaloneRoleTracker:
             self._clear_position(now=now)
         if direction or movement_active:
             self._world_screen_stationary = False
+            self._visual_reacquire_anchor = None
         received = time.monotonic()
         if now <= self.last_capture:
             self.duplicate_captures += 1
@@ -1400,8 +1404,15 @@ class StandaloneRoleTracker:
         locator.settings["excluded_rois"] = [(0, 0, width, header), (0, hud, width, height - hud)]
         gamma = self.assets.input_gamma(profile) if hasattr(self.assets, "input_gamma") else 1.
         visual_frame = cv2.LUT(frame, _DIM_NAME_TABLE) if gamma == _DIM_NAME_GAMMA else None
-        _, packet = locator.process(frame, now + self.clock_offset, direction=direction, render=False,
-                                     visual_frame=visual_frame, capture_epoch=stream_epoch)
+        native_stamp = now + self.clock_offset
+        search_anchor = self._visual_reacquire_anchor
+        search_options = (
+            {"visual_reacquire_anchor": search_anchor}
+            if search_anchor is not None and confirmed_map_id == map_id
+            and search_anchor.age_allows_reacquire(native_stamp) else {}
+        )
+        _, packet = locator.process(frame, native_stamp, direction=direction, render=False,
+                                     visual_frame=visual_frame, capture_epoch=stream_epoch, **search_options)
         yellow_diagnostic = packet.get("yellow_diagnostic")
         if yellow_diagnostic is not None:
             details = json.dumps(yellow_diagnostic, ensure_ascii=False, separators=(",", ":"))
@@ -1416,7 +1427,6 @@ class StandaloneRoleTracker:
         prior = packet.get("prior") or {}
         minimap_world = packet.get("registered_minimap_world")
         context = packet.get("world_context") or {}
-        native_stamp = now + self.clock_offset
         world_scope_current = (
             map_id is not None and map_id != _SUBWAY_WRAITH_MAP
             and confirmed_map_id == map_id and isinstance(geometry, dict)
@@ -1430,6 +1440,9 @@ class StandaloneRoleTracker:
         )
         if minimap_world is None and fresh_native_world:
             minimap_world = tuple(context["world"])
+        if (search_anchor is not None and fresh_native_world and not search_anchor.matches_minimap(
+                context.get("world_basis"), context["world"], context.get("steps", (1., 1.)))):
+            self._visual_reacquire_anchor = None
         options = dict(nameplate_template=tag, identity=Path(profile).name, calibrated=True,
                        calibration_message=refresh_message, yellow_status=yellow_status,
                        search_bbox=prior.get("roi"), minimap_dot=minimap_dot,
@@ -1440,6 +1453,20 @@ class StandaloneRoleTracker:
         bbox, feet = packet.get("player_bbox"), packet.get("feet")
         visually_confirmed = (packet.get("name_loaded") and packet.get("observed") and bbox is not None
                               and feet is not None and detector.player_localization_is_fresh())
+        if search_options and context.get("visual_reacquire_feet") is not None:
+            diagnostic = packet.get("nameplate_diagnostics") or {}
+            searched = (diagnostic.get("counts") or {}).get("visual_reacquire_scan")
+            used = (diagnostic.get("selected") or {}).get("visual_reacquire_scan")
+            recovered_by_scan = bool(used and visually_confirmed)
+            event = "reacquired" if recovered_by_scan else "scan" if searched else "eligible"
+            if self._visual_reacquire_logged_at != search_anchor.captured_at:
+                self._visual_reacquire_logged_at = search_anchor.captured_at
+                self._visual_reacquire_events.clear()
+            if event not in self._visual_reacquire_events:
+                self._visual_reacquire_events.add(event)
+                self.log(f"[视觉重搜] event={event} map={map_id} capture_mono_s={now:.6f}"
+                         f" anchor_age_ms={round(1000 * (native_stamp - search_anchor.captured_at))}"
+                         f" capture_epoch={stream_epoch}")
         if str(context.get("map_id")).lstrip("0") == "10004134":
             self._record_projection_sample(now, packet, context, prior, stream_epoch=stream_epoch,
                                            feet=feet if visually_confirmed else None)
@@ -1474,6 +1501,12 @@ class StandaloneRoleTracker:
         self.last_lock = now
         feet = tuple(feet)
         self.motion_reference = frame, feet
+        basis = context.get("world_basis")
+        self._visual_reacquire_anchor = (
+            VisualReacquireAnchor(native_stamp, stream_epoch, basis, tuple(context["world"]), feet)
+            if fresh_native_world and not (direction or movement_active)
+            and stream_epoch is not None and basis is not None else None
+        )
         camera = packet.get("camera_diagnostics") or {}
         anchor_age = prior.get("anchor_age")
         prior_point = prior.get("screen")

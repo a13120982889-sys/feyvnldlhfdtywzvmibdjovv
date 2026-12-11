@@ -7514,13 +7514,30 @@ class AutoBot:
                 and (after_single_bridge or (state.singles >= 3 and state.stamp - state.single_since >= .40)))
 
     def _stationary_symmetric_combat(self):
-        return (self.run and self._smart_active and self.vision_enabled and not self.stand_mode
-                and self.attack_pattern == "group" and bool(self.group_attack_key)
-                and not self.group_attack_requires_facing
-                and self.sub_st not in (self.NAV_CLIMBING, self.NAV_VERT_ALIGN,
-                                        self.NAV_JUMP_DOWN, self.NAV_JUMP_VERIFY)
-                and self._smart_turn_request is None and not self.kc.board_jump_active()
-                and not MOVEMENT_KEYS.intersection(self.kc.get_pressed()))
+        return self._stationary_symmetric_combat_blocker() is None
+
+    def _stationary_symmetric_combat_blocker(self):
+        if not self.run:
+            return "stopped"
+        if not self._smart_active:
+            return "combat_inactive"
+        if not self.vision_enabled:
+            return "vision_disabled"
+        if self.stand_mode:
+            return "stand_mode"
+        if self.attack_pattern != "group" or not self.group_attack_key:
+            return "symmetric_group_disabled"
+        if self.group_attack_requires_facing:
+            return "facing_required"
+        if self.sub_st in (self.NAV_CLIMBING, self.NAV_VERT_ALIGN, self.NAV_JUMP_DOWN, self.NAV_JUMP_VERIFY):
+            return "vertical_navigation"
+        if self._smart_turn_request is not None:
+            return "turn_pending"
+        if self.kc.board_jump_active():
+            return "board_jump_active"
+        if MOVEMENT_KEYS.intersection(self.kc.get_pressed()):
+            return "movement_input"
+        return None
 
     def _stationary_directional_combat(self) -> float | None:
         """返回当前接战的位置宽限截止时刻，出手仍由同帧怪框证据决定。"""
@@ -14262,8 +14279,8 @@ class App:
 
         ★ 同类冷却只决定"打不打印"，不改任何游戏逻辑（加血/加蓝/打怪完全不受影响）。
         """
-        if msg.startswith("[打怪诊断] 定位投影取证 "):
-            # The full frame history is already rate-limited. Keep it off the Tk log view.
+        if msg.startswith(("[打怪诊断] 定位投影取证 ", "[打怪诊断] 群攻取证 ")):
+            # Detailed captures are already rate-limited. Keep them off the Tk log view.
             logger.info(msg)
             return
         timestamp_ms = time.time_ns() // 1_000_000
@@ -20729,6 +20746,44 @@ class App:
             self.log("采集画面已恢复，继续运行。")
         return True
 
+    def _refresh_stationary_combat_lease(self, actions_ready):
+        panel = self.vision_panel
+        bot = self.bot
+        if actions_ready:
+            blocker = bot._stationary_symmetric_combat_blocker()
+        else:
+            blocker = "capture_actions_unready" if bot.run else "stopped"
+        panel.set_stationary_symmetric_combat(blocker is None)
+
+        map_id = panel._nearby_map[0]
+        lease = panel._stationary_symmetric_combat_lease
+        previous = getattr(self, "_stationary_lease_review", None)
+        self._stationary_lease_review = (panel, lease) if map_id == "010004134" and lease else None
+        if map_id != "010004134" or previous is None or previous[0] is not panel:
+            return
+        previous_start, previous_deadline = previous[1]
+        if lease is not None and lease[0] == previous_start:
+            return
+
+        now = time.monotonic()
+        if blocker is not None:
+            reason = blocker
+        elif lease is None:
+            reason = "panel_group_disabled"
+        else:
+            reason = "refresh_deadline_elapsed" if lease[0] >= previous_deadline else "panel_lease_reset"
+        timing = (bot._vision or {}).get("timing") or {}
+        capture = timing.get("captured_mono")
+        capture_text = f"{capture:.6f}" if capture is not None else "-"
+        bot._log_combat_sample(
+            "站桩群攻租约 event=lease_end", bot._vision_player(), None,
+            detail=(f" map={map_id} reason={reason} nav_state={bot.sub_st or '-'}"
+                    f" lease_start_mono_s={previous_start:.6f} lease_deadline_mono_s={previous_deadline:.6f}"
+                    f" observed_mono_s={now:.6f} expired={int(now >= previous_deadline)}"
+                    f" restarted={int(lease is not None)}"
+                    f" capture_mono_s={capture_text} capture_epoch={timing.get('capture_epoch', '-')}")
+        )
+
     def _tick(self):
         global _KAMI_EXIT_FLAG
         try:
@@ -20892,7 +20947,7 @@ class App:
             # 6. 主逻辑：运行中 vs 未运行
             actions_ready = self.bot.run and self._capture_actions_ready()
             if self.vision_panel is not None:
-                self.vision_panel.set_stationary_symmetric_combat(actions_ready and self.bot._stationary_symmetric_combat())
+                self._refresh_stationary_combat_lease(actions_ready)
                 if not actions_ready:
                     self.vision_panel.set_stationary_directional_combat(False)
             if actions_ready:

@@ -44,7 +44,8 @@ for reader in readers:
         minimap = data.get('miniMap') or {}
         if int(data.get('id', -1)) == map_id and minimap.get('canvas'):
             print(json.dumps(dict(map_id=map_id, minimap_meta=minimap,
-                                  vr_bounds=data.get('vrBounds') or {}), allow_nan=False))
+                                  vr_bounds=data.get('vrBounds') or {},
+                                  footholds=data.get('footholds') or []), allow_nan=False))
             break
     except (ImportError, OSError, RuntimeError, TypeError, ValueError):
         continue

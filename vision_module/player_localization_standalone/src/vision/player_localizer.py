@@ -1706,7 +1706,7 @@ class PlayerLocalizer:
                         identity_feature_candidates.append(dict(feet=(px,py),score=float(score),bbox=(fx,fy,tw,th),facing=facing))
                     cv2.rectangle(scores,(max(0,loc[0]-8),max(0,loc[1]-8)),(loc[0]+8,loc[1]+8),-1,-1)
 
-        def _scan_allowed(rx1, ry1, rx2, ry2):
+        def _scan_allowed(rx1, ry1, rx2, ry2, *, identity_only=False):
             """只在未屏蔽的子区域执行角色模板扫描。"""
             text_votes = _scan_name_text(rx1,ry1,rx2,ry2)
             if text_votes:
@@ -1717,6 +1717,8 @@ class PlayerLocalizer:
             continuity_votes = _continue_feature(rx1,ry1,rx2,ry2)
             if continuity_votes:
                 return continuity_votes
+            if identity_only:
+                return []
             if self._uses_camera_prior() and has_text_identity and (rx2-rx1)*(ry2-ry1)>300000:
                 self._name_diagnostics.note('search','decorative_global_scan_skipped')
                 return []
@@ -1741,6 +1743,7 @@ class PlayerLocalizer:
             else:
                 self._last_camera_bootstrap_scan_at = now_t
         has_recent_pos = (self.last_player_pos is not None and (now_t - self.last_player_time) < 0.6)
+        scanned_regions = []
         if prior_roi is not None:
             min_x, min_y, rw, rh = prior_roi
             max_x, max_y = min_x+rw, min_y+rh
@@ -1750,7 +1753,9 @@ class PlayerLocalizer:
                     reason_detail='Background proposals are not identity; waiting for current-frame name/feature evidence.')
                 votes=[]
             else:
-                votes = _scan_allowed(min_x, min_y, max_x, max_y)
+                bounds = (min_x, min_y, max_x, max_y)
+                scanned_regions.append(bounds)
+                votes = _scan_allowed(*bounds)
             has_recent_pos = bool(prior_packet['anchored'])
         elif has_recent_pos:
             lx, ly = self.last_player_pos
@@ -1769,7 +1774,9 @@ class PlayerLocalizer:
             max_x = min(fw, max(pred_x, lx) + local_w)
             min_y = max(0, min(pred_y, ly) - local_h)
             max_y = min(fh, max(pred_y, ly) + local_h)
-            votes = _scan_allowed(min_x, min_y, max_x, max_y)
+            bounds = (min_x, min_y, max_x, max_y)
+            scanned_regions.append(bounds)
+            votes = _scan_allowed(*bounds)
         else:
             votes = []
 
@@ -1778,7 +1785,9 @@ class PlayerLocalizer:
         pending = self._minimap_player_guard.pending
         if pending is not None and 0 <= now_t-pending[2] <= self._minimap_player_guard.recovery_gap_limit(context):
             px,py = pending[0]
-            pending_votes = _scan_allowed(max(0,px-140),max(0,py-120),min(fw,px+140),min(fh,py+120))
+            bounds = (max(0,px-140),max(0,py-120),min(fw,px+140),min(fh,py+120))
+            scanned_regions.append(bounds)
+            pending_votes = _scan_allowed(*bounds)
             votes = pending_votes or votes
 
         # Rejected local votes are a LOST localization, not a reason to skip
@@ -1796,6 +1805,33 @@ class PlayerLocalizer:
                 now_t-getattr(self,'_last_rejected_player_scan_at',-100.) >= .12)
             if allow_global_rescan:
                 self._last_rejected_player_scan_at = now_t
+
+        # The locator verifies this old foot position against the current frame's
+        # map, input and floor. It supplies search bounds, never a position vote.
+        reacquire_votes = set()
+        reacquire_features = set()
+        search_feet = (context or {}).get('visual_reacquire_feet')
+        if not votes and not force_reacquire and search_feet is not None:
+            foot_x, foot_y = search_feet
+            if 0 <= foot_x < fw and 0 <= foot_y < fh:
+                px, py = int(round(foot_x)), int(round(foot_y))
+                x1, y1, x2, y2 = max(0, px-130), max(0, py-120), min(fw, px+130), min(fh, py+80)
+                if not any(sx1 <= x1 and sy1 <= y1 and x2 <= sx2 and y2 <= sy2
+                           for sx1,sy1,sx2,sy2 in scanned_regions):
+                    bounds = (x1, y1, x2, y2)
+                    self._name_diagnostics.note('search','visual_reacquire_scan',roi=bounds)
+                    retry_votes = _scan_allowed(*bounds, identity_only=True)
+                    reacquire_votes = {(v[0], v[1], v[3]) for v in retry_votes}
+                    if retry_votes:
+                        if any(self._player_vote_accepted(v[:2],context,now_t,fw) for v in retry_votes):
+                            votes = retry_votes
+                        else:
+                            rejected_local_votes.extend(retry_votes)
+                    elif self._uses_camera_prior() and PlayerCameraPrior.fresh(context,now_t):
+                        previous_candidates = len(identity_feature_candidates)
+                        _scan_identity_features(bounds)
+                        reacquire_features = {(candidate['feet'], candidate['bbox'])
+                                              for candidate in identity_feature_candidates[previous_candidates:]}
 
         # 2. 若无历史位置或局部丢失：使用 0.35x 金字塔全屏极速粗检 + 局部精修 (耗时仅 2ms，比 1080P 原图全扫快 70 倍！)
         if not votes and allow_global_rescan and has_text_identity:
@@ -2102,8 +2138,11 @@ class PlayerLocalizer:
                 return score
 
             best_vote = max(votes, key=_vote_score)
+            used_reacquire_scan = ((best_vote[0], best_vote[1], best_vote[3]) in reacquire_votes
+                or (best_vote[:2], verified_identity_features.get(best_vote[:2])) in reacquire_features)
             self._name_diagnostics.note('selection','candidate_selected',feet=best_vote[:2],source=best_vote[3],
-                                        evidence=glyph_evidence_by_feet.get(best_vote[:2]))
+                                         evidence=glyph_evidence_by_feet.get(best_vote[:2]),
+                                         visual_reacquire_scan=used_reacquire_scan)
             self.last_player_joint_evidence=joint_evidence.get(best_vote[:2]) if best_vote[3]=='nametag_feature_joint' else None
 
             pfx, pfy = best_vote[0], best_vote[1]

@@ -6,11 +6,44 @@ from unittest.mock import Mock
 import cv2
 import numpy as np
 
-from vision_module.player_localization_standalone.player_localization_lab.locator import PlayerLocator
+from vision_module.player_localization_standalone.player_localization_lab.locator import PlayerLocator, VisualReacquireAnchor
 from vision_module.standalone_role import locator_settings
 
 
 class StandaloneMinimapScaleTests(TestCase):
+    def test_visual_reacquire_uses_only_fresh_same_session_and_foothold_from_600_to_850_ms(self):
+        art = np.full((77, 125), 90, dtype=np.uint8)
+        canvas = b64encode(cv2.imencode(".png", art)[1].tobytes()).decode("ascii")
+        payload = dict(
+            map_id=10004134, minimap_meta=dict(width=2006, height=1232, canvas=canvas),
+            footholds=[dict(x1=54, x2=174, y1=-152, y2=-152),
+                       dict(x1=112, x2=158, y1=15, y2=15)],
+        )
+        geometry = PlayerLocator(None, locator_settings("010004134"), payload).geometry
+        basis = ("mscw", "010004134", (20, 71, 125, 77), 1.)
+        anchor = VisualReacquireAnchor(10., 7, basis, (141.3, -279.), (605., 480.))
+        context = dict(fresh=True, world=(157.348, -263.), frame_at=10.718,
+                       observed_at=10.718, world_basis=basis)
+        check = PlayerLocator._visual_reacquire_feet
+        for at in (10.6, 10.718, 10.85):
+            with self.subTest(at=at):
+                self.assertEqual(check(anchor, dict(context, frame_at=at, observed_at=at), geometry, 7, 0),
+                                 anchor.feet)
+        for at in (10.599, 10.851):
+            self.assertIsNone(check(anchor, dict(context, frame_at=at, observed_at=at), geometry, 7, 0))
+        self.assertIsNone(check(anchor, context, geometry, 8, 0))
+        self.assertIsNone(check(anchor, context, geometry, 7, 1))
+        self.assertIsNone(check(anchor, dict(context, fresh=False), geometry, 7, 0))
+        self.assertIsNone(check(anchor, dict(context, observed_at=10.68), geometry, 7, 0))
+        self.assertIsNone(check(anchor, dict(context, world_basis=("different",)), geometry, 7, 0))
+        self.assertIsNone(check(anchor, dict(context, world=(157.348, -247.)), geometry, 7, 0))
+        self.assertIsNone(check(anchor, context, None, 7, 0))
+
+        edge = VisualReacquireAnchor(10., 7, basis, (166., -279.), anchor.feet)
+        self.assertIsNone(check(edge, dict(context, world=(175., -263.)), geometry, 7, 0))
+        geometry.foothold_segments.append((50., -145., 180., -145.))
+        self.assertIsNone(check(anchor, context, geometry, 7, 0))
+
     def test_scaled_canvas_requires_full_matching_artwork_and_retries_after_a_delay(self):
         art = np.random.default_rng(24).integers(30, 165, (60, 80), dtype=np.uint8)
         canvas = b64encode(cv2.imencode('.png', art)[1].tobytes()).decode('ascii')

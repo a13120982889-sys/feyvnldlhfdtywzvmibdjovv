@@ -99,6 +99,22 @@ class StandaloneRoleOcclusionTests(TestCase):
         return self.tracker.update(self.flash, now, map_id=map_id, confirmed_map_id=map_id,
                                    stream_epoch=stream_epoch, direction=direction, movement_active=movement_active)
 
+    def test_visual_reacquire_anchor_uses_last_real_lock_and_clears_on_any_movement(self):
+        self.assertEqual(self._seed_world_screen_observation(stationary=True).bbox, BODY)
+        self.packet["observed"] = False
+        self.locator.process = Mock(wraps=self._process)
+        self.tracker.update(self.flash, 10.718, map_id="1", confirmed_map_id="1", stream_epoch=14)
+        hint = self.locator.process.call_args.kwargs["visual_reacquire_anchor"]
+        self.assertEqual((hint.captured_at, hint.capture_epoch, hint.feet), (10., 14, FEET))
+        self.assertEqual(self.tracker.last_lock, 10.)
+
+        self.tracker.update(self.flash, 10.74, map_id="1", confirmed_map_id="1", stream_epoch=14,
+                            movement_active=True)
+        self.assertNotIn("visual_reacquire_anchor", self.locator.process.call_args.kwargs)
+        self.tracker.update(self.flash, 10.75, map_id="1", confirmed_map_id="1", stream_epoch=14)
+        self.assertNotIn("visual_reacquire_anchor", self.locator.process.call_args.kwargs)
+        self.assertIsNone(self.tracker._visual_reacquire_anchor)
+
     def test_moving_world_projection_keeps_display_and_stop_only_proof_for_two_and_a_half_seconds(self):
         self.assertEqual(self._seed_world_screen_observation().bbox, BODY)
         samples = ((.30, 80., -8.), (.58, 115., -40.), (1., 155., -25.), (1.25, 190., -65.),

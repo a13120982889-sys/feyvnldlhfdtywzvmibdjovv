@@ -35,6 +35,32 @@ class MinimapGeometry:
         self.grays = tuple(cv2.resize(np.rint(gray*alpha+bg*(1-alpha)).astype(np.uint8),size) for bg in (80,20))
         self.opaque = cv2.resize((alpha>=.98).astype(np.uint8)*255,size,interpolation=cv2.INTER_NEAREST)
         self.steps = (float(self.meta['width'])/size[0],float(self.meta['height'])/size[1])
+        self.foothold_segments = []
+        for foothold in graph.get("footholds") or ():
+            try:
+                x1, y1, x2, y2 = (float(foothold[key]) for key in ("x1", "y1", "x2", "y2"))
+            except (TypeError, KeyError, ValueError):
+                continue
+            if np.isfinite((x1, y1, x2, y2)).all() and x1 < x2:
+                self.foothold_segments.append((x1, y1, x2, y2))
+
+    def same_reacquire_foothold(self, first, second):
+        # Stay one half-cell away from edges and require a unique platform.
+        # The dot is above the character's feet, so match plausible ground below it.
+        pad_x = self.steps[0] * .5
+        min_clearance, max_clearance = self.steps[1] * 3, self.steps[1] * 9
+        support = None
+        for x, y in (first, second):
+            candidates = []
+            for x1, y1, x2, y2 in self.foothold_segments:
+                if x1 + pad_x <= x <= x2 - pad_x:
+                    floor_y = y1 + (y2 - y1) * (x - x1) / (x2 - x1)
+                    if min_clearance <= floor_y - y <= max_clearance:
+                        candidates.append((x1, y1, x2, y2))
+            if len(candidates) != 1 or (support is not None and candidates[0] != support):
+                return False
+            support = candidates[0]
+        return True
 
     def world(self, result, frame):
         if not result.is_detected or result.norm_pos is None or result.inner_box is None: return None

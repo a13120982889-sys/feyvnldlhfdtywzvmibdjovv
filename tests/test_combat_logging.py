@@ -37,14 +37,15 @@ class CombatLoggingTests(unittest.TestCase):
         entries = [call.args[0] for call in instance._log_ui.call_args_list]
         self.assertCountEqual(entries, [(777, message), (938, message)])
         self.assertIn(".777] ", instance._format_log_entry((777, message)))
-        trace = '[打怪诊断] 定位投影取证 frame=1274 trace={"samples":[0,1]}'
-        instance._log_ui.reset_mock()
-        namespace["logger"].reset_mock()
-        with redirect_stdout(StringIO()) as stdout:
-            instance.log(trace)
-        namespace["logger"].info.assert_called_once_with(trace)
-        instance._log_ui.assert_not_called()
-        self.assertEqual(stdout.getvalue(), "")
+        for diagnostic in ("定位投影取证", "群攻取证"):
+            trace = f'[打怪诊断] {diagnostic} frame=1274 trace={{"samples":[0,1]}}'
+            instance._log_ui.reset_mock()
+            namespace["logger"].reset_mock()
+            with redirect_stdout(StringIO()) as stdout:
+                instance.log(trace)
+            namespace["logger"].info.assert_called_once_with(trace)
+            instance._log_ui.assert_not_called()
+            self.assertEqual(stdout.getvalue(), "")
 
     def test_logs_cast_and_role_transitions_separately(self):
         sim = Simulation(4112)
@@ -163,6 +164,67 @@ class CombatLoggingTests(unittest.TestCase):
         self.assertEqual(records[1]["estimate_reason"], "short_position_hold")
         self.assertEqual(records[2]["projection_delta_px"], 145.4)
         self.assertEqual(records[2]["projection_samples_250ms"], history)
+
+    def test_stationary_lease_review_logs_transitions_with_the_capture_frame(self):
+        sim = Simulation(4112)
+        bot = sim.bot
+        bot.set_attack_pattern("group", .1, .2)
+        bot.set_group_attack_key("s", symmetric_key="s")
+        bot._smart_active = True
+        bot._vision = {"capture_ts": sim.clock.now, "timing": {
+            "capture_sequence": 10384, "captured_mono": sim.clock.now, "capture_epoch": 3,
+        }}
+        messages = []
+        bot.log = messages.append
+
+        app = next(node for node in ast.parse(SOURCE.read_text(encoding="utf-8-sig")).body
+                   if isinstance(node, ast.ClassDef) and node.name == "App")
+        app.body = [node for node in app.body if getattr(node, "name", None) == "_refresh_stationary_combat_lease"]
+        namespace = {"time": SimpleNamespace(monotonic=lambda: sim.clock.now)}
+        exec(compile(ast.Module(body=[app], type_ignores=[]), str(SOURCE), "exec"), namespace)
+        instance = namespace["App"]()
+        instance.bot = bot
+        panel = SimpleNamespace(_nearby_map=("010004134",), _stationary_symmetric_combat_lease=None)
+
+        def refresh(active):
+            previous = panel._stationary_symmetric_combat_lease
+            if active:
+                start = previous[0] if previous and sim.clock.now < previous[1] else sim.clock.now
+                panel._stationary_symmetric_combat_lease = (start, sim.clock.now + .25)
+            else:
+                panel._stationary_symmetric_combat_lease = None
+
+        panel.set_stationary_symmetric_combat = Mock(side_effect=refresh)
+        instance.vision_panel = panel
+        instance._refresh_stationary_combat_lease(True)
+        sim.advance(.12)
+        instance._refresh_stationary_combat_lease(True)
+        self.assertEqual(messages, [])
+
+        sim.keys.hold("right")
+        instance._refresh_stationary_combat_lease(True)
+        instance._refresh_stationary_combat_lease(True)
+        self.assertEqual(len(messages), 1)
+        self.assertIn("reason=movement_input", messages[0])
+        self.assertIn("event=lease_end", messages[0])
+        self.assertIn("frame=10384", messages[0])
+        self.assertIn("capture_epoch=3", messages[0])
+        self.assertIn("restarted=0", messages[0])
+
+        sim.keys.release("right")
+        instance._refresh_stationary_combat_lease(True)
+        sim.advance(.26)
+        instance._refresh_stationary_combat_lease(True)
+        instance._refresh_stationary_combat_lease(False)
+        self.assertEqual(len(messages), 3)
+        self.assertIn("reason=refresh_deadline_elapsed", messages[1])
+        self.assertIn("restarted=1", messages[1])
+        self.assertIn("reason=capture_actions_unready", messages[2])
+
+        panel._nearby_map = ("010004135",)
+        instance._refresh_stationary_combat_lease(True)
+        instance._refresh_stationary_combat_lease(False)
+        self.assertEqual(len(messages), 3)
 
     def test_health_review_deduplicates_producer_frames_and_ignores_old_scopes(self):
         sim = Simulation(4112)

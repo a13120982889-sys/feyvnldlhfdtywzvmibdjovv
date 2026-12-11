@@ -4,6 +4,7 @@ All identity decisions, template loading, camera/occlusion handling and UI
 exclusion gates live in src.vision.player_localizer, not in this adapter.
 """
 import copy
+from dataclasses import dataclass
 import json
 import math
 import time
@@ -70,6 +71,27 @@ def draw_predicted_feet(canvas, prior):
     cv2.putText(canvas, label, (tx, ty), cv2.FONT_HERSHEY_SIMPLEX,
         text_scale, color, 1, cv2.LINE_AA)
     return 'anchored' if anchored else 'unverified'
+
+
+VISUAL_REACQUIRE_MIN_AGE = .60
+VISUAL_REACQUIRE_MAX_AGE = .85
+
+
+@dataclass(frozen=True)
+class VisualReacquireAnchor:
+    captured_at: float
+    capture_epoch: int
+    basis: tuple
+    world: tuple[float, float]
+    feet: tuple[float, float]
+
+    def age_allows_reacquire(self, now):
+        return VISUAL_REACQUIRE_MIN_AGE - 1e-9 <= now - self.captured_at <= VISUAL_REACQUIRE_MAX_AGE + 1e-9
+
+    def matches_minimap(self, basis, world, steps):
+        return basis == self.basis and all(
+            abs(current - start) <= step + 1e-6 for current, start, step in zip(world, self.world, steps)
+        )
 
 
 class PlayerLocator:
@@ -342,7 +364,22 @@ class PlayerLocator:
                     yellow=observation.is_detected, world_valid=world is not None,
                     yellow_subpixel=observation.subpixel_pos, yellow_confidence=observation.yellow_confidence)
 
-    def process(self, frame, frame_at, direction=0, *, render=True, visual_frame=None, capture_epoch=None):
+    @staticmethod
+    def _visual_reacquire_feet(anchor, context, geometry, capture_epoch, direction):
+        if anchor is None or geometry is None or capture_epoch is None or direction:
+            return None
+        world = context.get("world")
+        frame_at = context.get("frame_at")
+        if (not context.get("fresh") or world is None or context.get("observed_at") != frame_at
+                or capture_epoch != anchor.capture_epoch or not anchor.age_allows_reacquire(frame_at)):
+            return None
+        if (not anchor.matches_minimap(context.get("world_basis"), world, geometry.steps)
+                or not geometry.same_reacquire_foothold(anchor.world, world)):
+            return None
+        return anchor.feet
+
+    def process(self, frame, frame_at, direction=0, *, render=True, visual_frame=None, capture_epoch=None,
+                visual_reacquire_anchor=None):
         total = time.perf_counter_ns()
         self.timing.current = {}
         started = time.perf_counter_ns()
@@ -363,6 +400,10 @@ class PlayerLocator:
             steps=geometry.steps if geometry else (1, 1),
             camera_bounds=geometry.bounds if geometry else {}, alignment_age_ms=0.)
         self.context.update(self.screen_scale_context)
+        reacquire_feet = self._visual_reacquire_feet(
+            visual_reacquire_anchor, self.context, geometry, capture_epoch, direction)
+        if reacquire_feet is not None:
+            self.context["visual_reacquire_feet"] = reacquire_feet
         if world is not None:
             if self.kalman.measurement_step_px != geometry.steps[0]:
                 self.kalman = self._new_kalman()
