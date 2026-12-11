@@ -5435,6 +5435,8 @@ class AutoBot:
         self._smart_prev_inrange = False
         self._directional_world_repeat_used = False
         self._directional_contact = None
+        self._normal_turn_attack_until = 0.0
+        self._normal_turn_recheck = None
         self._directional_edge_until = 0.0
         # 爬绳起跳"刷新上键"三步状态 / 在爬绳点等怪的时间戳
         # （放在这里保证一定存在：_state_climbing 也可能被"反击结束恢复爬绳"这类路径直接进入）
@@ -5779,6 +5781,7 @@ class AutoBot:
             self.kc.clear_jump_attack()
             self._smart_verified_turn = None
             self._smart_turn_origin = None
+            self._normal_turn_recheck = None
             if "group" in (pattern, self.attack_pattern):
                 self._reset_group_attack_debounce()
                 self._last_group_attack_turn = None
@@ -6662,6 +6665,7 @@ class AutoBot:
     def _smart_reset_lock(self):
         self._smart_lock = None
         self._directional_contact = None
+        self._normal_turn_recheck = None
         self._directional_edge_until = 0.0
         self._group_review_started_at = None
         self._smart_role_wait_deadline = None
@@ -6707,6 +6711,7 @@ class AutoBot:
         ack_at: float | None = None
         frame_logged: bool = False
         release_logged: bool = False
+        recheck: bool = False
 
     def _log_turn_lifecycle(self, trace, event, stamp, detail=""):
         try:
@@ -6834,6 +6839,9 @@ class AutoBot:
         map_id: str | None
         feet: tuple[float, float]
         world: tuple[float, float] | None
+        proof: str = "unknown"
+        role_identity: str | None = None
+        capture_epoch: int | None = None
 
     @staticmethod
     def _turn_world_position(vision, now):
@@ -6873,12 +6881,12 @@ class AutoBot:
         self._smart_turn_tries = 0
         self._smart_attack_face = side
         self._smart_turn_origin = None
-        if self.attack_pattern == "normal":
-            vision = self._vision or {}
-            self._smart_verified_turn = self._VerifiedTurn(
-                side, sent_at, now, frame_ts, vision.get("map_id"),
-                self._turn_screen_feet(player), self._turn_world_position(vision, now))
         proof = "pose" if self._strong_turn_pose(player) == side else "ack_hold"
+        if self.attack_pattern == "normal":
+            position = self._turn_position(player, now)
+            self._smart_verified_turn = self._VerifiedTurn(
+                side, sent_at, now, frame_ts, position.map_id, position.feet, position.world,
+                proof, position.role_identity, position.capture_epoch)
         scope = self._vision or {}
         self._combat_review_turn_proof = (side, sent_at, frame_ts, proof, scope.get("map_id"),
                                           (scope.get("timing") or {}).get("capture_epoch"))
@@ -6887,7 +6895,7 @@ class AutoBot:
             self._finish_turn_trace(
                 "facing_confirmed", verified=True,
                 detail=(f" capture_ts={frame_ts:.6f} matched_ack={int(trace.ack_at == sent_at)}"
-                        f" turn_proof={proof}{self._turn_pose_detail(player)}"),
+                        f" turn_proof={proof} recheck={int(trace.recheck)}{self._turn_pose_detail(player)}"),
             )
         return True
 
@@ -6912,8 +6920,18 @@ class AutoBot:
         self._directional_wait_log_at[blocker] = now + .75
         self._log_combat_sample("单体出手等待", player, live_count, detail=f" blocker={blocker}{detail}")
 
-    def _smart_turn_for_attack(self, side, now, player, live_count=None):
+    def _normal_turn_attack_locked(self, now, player, live_count):
+        remaining = self._normal_turn_attack_until - now
+        if self.attack_pattern != "normal" or remaining <= 0.0:
+            return False
+        self._log_directional_wait("turn_attack_gate", now, player, live_count,
+                                   detail=f" remaining_ms={round(remaining * 1000)}")
+        return True
+
+    def _smart_turn_for_attack(self, side, now, player, live_count=None, *, recheck=False):
         if self._smart_turn_side != side:
+            if self._normal_turn_attack_locked(now, player, live_count):
+                return False
             self._smart_reset_turn(side, reason="target_direction_changed")
         vision = self._vision or {}
         frame_ts = vision.get("capture_ts", vision.get("frame_ts", 0.0))
@@ -7003,13 +7021,17 @@ class AutoBot:
             self._smart_turn_request = None
             self._trace_turn_release(time.monotonic(), "turn_timeout")
             self._finish_turn_trace("turn_timeout")
-        if self._smart_attack_face == side and sent_side == side and opposite not in held and not pose_disagrees:
+        if (not recheck and self._smart_attack_face == side and sent_side == side
+                and opposite not in held and not pose_disagrees):
             if not 0 <= frame_age <= max_frame_age or (normal and verified_turn is not None and not fresh_after_press):
                 self._log_directional_wait("turn_stale_frame", now, player, live_count, detail=detail)
                 return False
+            if normal and verified_turn is not None and verified_turn.proof == "ack_hold" and pose_confirms:
+                return self._confirm_smart_turn(side, sent_at, now, frame_ts, player)
             if not normal or verified_turn is not None:
                 return True
-        if (verified_turn is not None and verified_turn.side == side and not pose_disagrees and fresh_after_press
+        if (not recheck and verified_turn is not None and verified_turn.side == side
+                and not pose_disagrees and fresh_after_press
                 and self._recent_directional_turn_ready(verified_turn, now, frame_ts, frame_age, player,
                                                         held, pose_confirms)):
             self._smart_attack_face = side
@@ -7017,6 +7039,8 @@ class AutoBot:
         if (sent_side == side and side in held and opposite not in held and not pose_disagrees
                 and turn_elapsed >= hold_min and fresh_after_press):
             return self._confirm_smart_turn(side, sent_at, now, frame_ts, player)
+        if self._normal_turn_attack_locked(now, player, live_count):
+            return False
         if now < self._smart_turn_retry_at.get(side, 0.0):
             self._log_directional_wait("turn_retry_cooldown", now, player, live_count, detail=detail)
             return None
@@ -7036,7 +7060,14 @@ class AutoBot:
                                        detail=f"{detail} remaining_ms={round(retry_in * 1000)}")
             return False
         self._discard_smart_released_turn("replaced_by_new_request")
-        self._smart_verified_turn = None
+        if recheck:
+            # If this additional press gets no ACK, the previous same-direction
+            # proof may still be used and the recheck is already consumed.
+            self._normal_turn_recheck.used = True
+            self._log_combat_sample("单体朝向复核", player, live_count,
+                                    detail=f" side={side} proof=ack_hold taps={self._normal_turn_recheck.taps}")
+        else:
+            self._smart_verified_turn = None
         self._smart_turn_origin = self._turn_position(player, now) if normal and frame_age <= .25 else None
         self._smart_turn_trace_seq += 1
         request_id = self._smart_turn_trace_seq
@@ -7048,10 +7079,12 @@ class AutoBot:
         hold_for = random.uniform(hold_min, hold_max)
         self._smart_turn_request = (now, hold_for)
         self._smart_turn_tries += 1
-        trace = self._smart_turn_trace = self._TurnTrace(request_id, side, self.attack_pattern, submitted_at)
+        trace = self._smart_turn_trace = self._TurnTrace(
+            request_id, side, self.attack_pattern, submitted_at, recheck=recheck)
         self._log_turn_lifecycle(
             trace, "submitted", submitted_at,
-            f" hold_ms={round(hold_for * 1000)} key_registered={int(key_registered)} try={self._smart_turn_tries}",
+            f" hold_ms={round(hold_for * 1000)} key_registered={int(key_registered)}"
+            f" try={self._smart_turn_tries} recheck={int(recheck)}",
         )
         self._log_directional_wait("turn_queued", now, player, live_count,
                                    detail=f"{detail} requested_hold_ms={round(hold_for * 1000)}")
@@ -7308,6 +7341,13 @@ class AutoBot:
         else:
             self._smart_burst_tap_end = now + release_delay
             self._smart_burst_until = self._smart_burst_tap_end + random.uniform(gap_low, gap_high)
+        if self.attack_pattern == "normal" and tap_release_at is not None:
+            # Keep the actual tap hold even if target changes free the regular
+            # burst slot. Only the short beginning of a user interval is a turn guard.
+            turn_until = tap_release_at
+            if count == 1 and not extra_attacks:
+                turn_until = max(turn_until, min(self._smart_burst_until, tap_started_at + .35))
+            self._normal_turn_attack_until = max(self._normal_turn_attack_until, turn_until)
         self._smart_tap_t = self._smart_burst_until
         self._smart_burst_first_tap_at = tap_started_at if tap_release_at is not None else None
         return count
@@ -7675,6 +7715,9 @@ class AutoBot:
                     now, ack, tuple(target[1:5]), vision.get("map_id"),
                     (vision.get("timing") or {}).get("capture_epoch"),
                     stationary_until=first_tap + .75 if first_tap is not None else None)
+        if (self.attack_pattern == "normal" and submitted == 1 and not extra and not directional_followup
+                and self._smart_burst_first_tap_at is not None):
+            self._record_normal_turn_attempt(now, target, player, live_count)
         if extra and submitted:
             extra_key = self.hp_attack_key or attack_key
             self._log_combat_sample(f"掉血补按键 {extra} 次 key={extra_key.upper()}", player, live_count)
@@ -7761,6 +7804,102 @@ class AutoBot:
         capture_epoch: int | None
         edge_used: bool = False
         stationary_until: float | None = None
+
+    @dataclass
+    class _NormalTurnRecheck:
+        position: "AutoBot._TurnPosition"
+        side: str
+        target: tuple
+        last_tap: float
+        sequence: int
+        taps: int = 1
+        used: bool = False
+
+    def _normal_recheck_sample(self, now, target, player, side, live_count):
+        turn = self._smart_verified_turn
+        if (self.attack_pattern != "normal" or not self._smart_active or live_count != 1
+                or side not in ("left", "right") or turn is None or turn.proof != "ack_hold"
+                or turn.side != side or self._smart_attack_face != side or self._smart_turn_side != side
+                or self.kc.last_direction_press() != (side, turn.ack_at)
+                or self._combat_player_status(player) != "confirmed" or self._strong_turn_pose(player) is not None
+                or MOVEMENT_KEYS.intersection(self.kc.get_pressed())):
+            return None
+        vision = self._vision or {}
+        packet = self._current_directional_observation(vision, now, time.time())
+        if (packet is None or packet["position_source"] != "confirmed"
+                or packet["owner_bbox"] != player.bbox or packet["capture_sequence"] is None):
+            return None
+        position = self._turn_position(player, now)
+        if (position.map_id is None or position.role_identity is None or position.capture_epoch is None
+                or (position.map_id, position.role_identity, position.capture_epoch)
+                != (turn.map_id, turn.role_identity, turn.capture_epoch)):
+            return None
+        owner = packet["owner_bbox"]
+        center = getattr(player, "nameplate_center_x", None)
+        if center is None:
+            center = owner[0] + owner[2] * .5
+        sign = 1 if side == "right" else -1
+        current = []
+        for mob in packet["live_mobs"]:
+            dx = (mob[1] + mob[3] * .5 - center) * sign
+            if (8 <= dx <= self.attack_range_px and self._same_layer(owner, mob)
+                    and self._box_y_ok(mob, owner) and self._group_live_target(mob, packet["dying_mobs"])):
+                current.append(mob)
+        if len(current) != 1 or tuple(current[0][1:5]) != tuple(target[1:5]):
+            return None
+        return position, packet
+
+    @staticmethod
+    def _normal_recheck_scope(position, side):
+        return position.map_id, position.role_identity, position.capture_epoch, side
+
+    def _same_normal_recheck(self, state, position, target):
+        previous = state.position
+        if previous.world is not None and position.world is not None:
+            before, after = previous.world, position.world
+        else:
+            before, after = previous.feet, position.feet
+        return (abs(after[0] - before[0]) <= 14 and abs(after[1] - before[1]) <= 8
+                and self._group_box_matches(state.target, target[1:5]))
+
+    def _record_normal_turn_attempt(self, now, target, player, live_count):
+        state = self._normal_turn_recheck
+        side = self._smart_attack_face
+        sample = self._normal_recheck_sample(now, target, player, side, live_count)
+        if sample is None:
+            if state is not None and not state.used:
+                self._normal_turn_recheck = None
+            return
+        position, packet = sample
+        sequence = packet["capture_sequence"]
+        tap_at = self._smart_burst_first_tap_at
+        same_scope = (state is not None and self._normal_recheck_scope(state.position, state.side)
+                      == self._normal_recheck_scope(position, side))
+        if same_scope and state.used:
+            return
+        if (not same_scope or not self._same_normal_recheck(state, position, target)
+                or now - state.last_tap > .90):
+            self._normal_turn_recheck = self._NormalTurnRecheck(position, side, tuple(target[1:5]), tap_at, sequence)
+        elif sequence > state.sequence and packet["captured_mono"] > state.last_tap and tap_at > state.last_tap:
+            state.sequence = sequence
+            state.last_tap = tap_at
+            state.taps = min(4, state.taps + 1)
+
+    def _normal_turn_recheck_ready(self, now, target, player, side, live_count):
+        state = self._normal_turn_recheck
+        if (state is None or state.used or state.taps < 4 or state.side != side
+                or not 0 < now - state.last_tap <= .90
+                or now < max(self._normal_turn_attack_until, self._smart_attack_ready_at(),
+                             self._smart_turn_retry_at.get(side, 0.), self._smart_turn_next_press_at.get(side, 0.))
+                or self._smart_turn_request is not None or self._smart_released_turn is not None):
+            return False
+        sample = self._normal_recheck_sample(now, target, player, side, live_count)
+        if sample is None:
+            return False
+        position, packet = sample
+        return (self._normal_recheck_scope(state.position, state.side) == self._normal_recheck_scope(position, side)
+                and packet["capture_sequence"] > state.sequence and packet["captured_mono"] > state.last_tap
+                and self._same_normal_recheck(state, position, target))
 
     def _smart_attack_ready_at(self):
         if self.attack_pattern == "normal" and self.normal_attack_interval is not None:
@@ -8052,6 +8191,8 @@ class AutoBot:
                 self._log_directional_wait("round_cooldown", now, player, len(eligible),
                                            detail=f" remaining_ms={max(0, round((self._smart_burst_until - now) * 1000))}")
                 return {"event": "smart_burst"}
+            if self._normal_turn_attack_locked(now, player, len(eligible)):
+                return {"event": "smart_burst"}
             self.kc.clear_burst()
             self.kc.clear_jump_attack()
             self._smart_burst_until = self._smart_tap_t = 0.0
@@ -8286,6 +8427,8 @@ class AutoBot:
                 ready = True if 0 <= age <= .25 else None
             elif group_mode and not group_key:
                 ready = self._group_fallback_turn(want, now, player, direction_dx, in_place_only=fast_in_place)
+            elif self._normal_turn_recheck_ready(now, target, player, want, len(eligible)):
+                ready = self._smart_turn_for_attack(want, now, player, len(eligible), recheck=True)
             else:
                 ready = self._smart_turn_for_attack(want, now, player, len(eligible))
             if ready is None:
@@ -8459,6 +8602,8 @@ class AutoBot:
         self._reset_group_attack_debounce()
         self._smart_reset_turn(reason="session_reset")
         self._smart_verified_turn = None
+        self._normal_turn_attack_until = 0.0
+        self._normal_turn_recheck = None
         self._normal_next_single_attack_at = 0.0
         self._smart_turn_retry_at.clear()
         self._smart_turn_next_press_at.clear()

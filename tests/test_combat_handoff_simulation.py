@@ -2026,13 +2026,125 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         self.assertAlmostEqual(bot._normal_next_single_attack_at, first_attack_at + .55)
 
         sim.observe(sim.side, -offset, span=.11)
+        self.assertEqual(sim.keys.direction_presses, [sim.side])
+        self.assertAlmostEqual(bot._normal_turn_attack_until, first_attack_at + .35)
+        # Freeing the normal slot still cannot interrupt the committed turn guard.
+        bot._smart_burst_until = bot._smart_tap_t = 0.
+        sim.observe(sim.side, -offset, span=.22)
+        self.assertEqual(sim.keys.direction_presses, [sim.side])
+        self.assertEqual(sim.keys.attacks, [sim.side])
+        sim.observe(sim.side, -offset, span=.03)
         self.assertEqual(sim.keys.direction_presses, [sim.side, other(sim.side)])
+        self.assertEqual(sim.keys.attacks, [sim.side])
         sim.observe(other(sim.side), -offset, span=.15)
         self.assertEqual(sim.keys.attacks, [sim.side])
-        sim.observe(other(sim.side), -offset, span=.27)
-        self.assertEqual(sim.keys.attacks, [sim.side])
-        sim.observe(other(sim.side), -offset, span=.03)
+        sim.observe(other(sim.side), -offset, span=.05)
         self.assertEqual(sim.keys.attacks, [sim.side, other(sim.side)])
+
+    @staticmethod
+    def _unstable_pose_recheck_sim():
+        sim = Simulation(9186)
+        bot = sim.bot
+        bot.set_attack_pattern("normal", .12, .21)
+        bot.SMART_ATTACK_TIMES = 1
+        bot.normal_attack_interval = (.22, .22)
+        bot.SMART_NORMAL_TURN_HOLD_MIN = bot.SMART_NORMAL_TURN_HOLD_MAX = .08
+        tap = sim.keys.tap
+
+        def tap_and_report_release(key):
+            tap(key)
+            return sim.clock.now + .12
+
+        sim.keys.tap = tap_and_report_release
+        return sim
+
+    @staticmethod
+    def _observe_recheck_target(sim, sequence, *, span=.25, face=None, epoch=1, fresh=True,
+                                dying=False, offset=None):
+        now = sim.clock.now + span
+        player = SimpleNamespace(bbox=(sim.player_x - 13, sim.player_y, 26, 56), role_identity="owner",
+                                 locked=True, predicted=False, face=face, face_score=.94, face_margin=.22)
+        offset = sim.sign * 42 if offset is None else offset
+        start = now if fresh else now - .30
+        timing = {"capture_epoch": epoch, "capture_sequence": sequence, "captured_mono": start}
+        packet = {
+            "capture_epoch": epoch, "capture_sequence": sequence, "captured_mono": start, "capture_ts": start,
+            "map_id": "map", "position_source": "confirmed", "owner_bbox": player.bbox, "owner_age_s": 0.,
+            "dying_supported": True, "live_mobs": sim.mob_boxes(offset),
+            "dying_mobs": sim.mob_boxes(offset) if dying else (),
+        }
+        return sim.observe(face, offset, span=span, captured_at=start, timing=timing,
+                           frame_data={"map_id": "map", "player": player, "directional_observation": packet})
+
+    def test_four_fresh_ack_only_attacks_request_one_same_side_recheck(self):
+        sim = self._unstable_pose_recheck_sim()
+        step = self._observe_recheck_target
+        step(sim, 1)
+        step(sim, 2, span=.13)
+        for sequence in range(3, 6):
+            step(sim, sequence)
+        self.assertEqual(sim.keys.attacks, [sim.side] * 4)
+        self.assertEqual(sim.keys.direction_presses, [sim.side])
+        logs = []
+        sim.bot.log = logs.append
+
+        step(sim, 6, span=.12)
+        self.assertEqual(sim.keys.direction_presses, [sim.side])
+        step(sim, 7, span=.14)
+        self.assertEqual(sim.keys.direction_presses, [sim.side, sim.side])
+        self.assertEqual(sim.keys.attacks, [sim.side] * 4)
+        step(sim, 8, span=.13)
+        for sequence in range(9, 19):
+            step(sim, sequence)
+        self.assertGreater(len(sim.keys.attacks), 8)
+        self.assertEqual(sim.keys.direction_presses, [sim.side, sim.side])
+        lifecycle = self._turn_lifecycle_records(logs)
+        self.assertEqual(sum(row["event"] == "submitted" and row.get("recheck") == "1"
+                             for row in lifecycle), 1)
+        self.assertTrue(any(row["event"] == "verified" and row.get("recheck") == "1"
+                            and row.get("turn_proof") == "ack_hold" for row in lifecycle))
+
+        sim.bot._smart_exit("test encounter cleared")
+        self.assertIsNone(sim.bot._normal_turn_recheck)
+
+    def test_unacknowledged_same_side_recheck_does_not_add_another_press(self):
+        sim = self._unstable_pose_recheck_sim()
+        step = self._observe_recheck_target
+        step(sim, 1)
+        step(sim, 2, span=.13)
+        for sequence in range(3, 6):
+            step(sim, sequence)
+        sim.keys.auto_ack = False
+        for sequence in range(6, 18):
+            step(sim, sequence)
+        self.assertGreater(len(sim.keys.attacks), 4)
+        self.assertEqual(sim.keys.direction_presses, [sim.side, sim.side])
+
+    def test_recheck_scope_and_matching_evidence_do_not_allow_unproved_targets(self):
+        scenarios = ("reliable_pose", "duplicate_frame", "death_overlap", "new_capture",
+                     "two_live_boxes", "side_edge")
+        for scenario in scenarios:
+            with self.subTest(scenario=scenario):
+                sim = self._unstable_pose_recheck_sim()
+                step = self._observe_recheck_target
+                step(sim, 1)
+                step(sim, 2, span=.13)
+                for sequence in range(3, 6):
+                    step(sim, sequence)
+                self.assertEqual(len(sim.keys.attacks), 4)
+                options = {}
+                if scenario == "reliable_pose":
+                    options["face"] = sim.side
+                elif scenario == "death_overlap":
+                    options["dying"] = True
+                elif scenario == "new_capture":
+                    options["epoch"] = 2
+                elif scenario == "two_live_boxes":
+                    options["offset"] = (sim.sign * 42, sim.sign * 58)
+                elif scenario == "side_edge":
+                    options["offset"] = sim.sign * 3
+                step(sim, 5 if scenario == "duplicate_frame" else 6, **options)
+                self.assertEqual(sim.keys.direction_presses, [sim.side])
 
     @staticmethod
     def _turn_lifecycle_records(messages):
