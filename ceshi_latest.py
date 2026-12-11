@@ -2344,7 +2344,27 @@ _RETIRED_CONFIG_KEYS = {
     "reconnect_on", "reconnect_interval", "server_index", "reconnect_channel",
     "reconnect_blind_clicks", "reconnect_confirm_frames", "relogin_path_on_failure",
     "net_video_host", "net_video_port", "net_reader_fps", "vnc_auto_rediscover", "party_action",
+    "dodge_near_monster", "dodge_max_sec",
 }
+
+
+FAST_MOVE_COOLDOWN_DEFAULTS = {"闪现": (1.0, 1.5), "二段跳": (6.0, 6.0)}
+
+
+def _parse_fast_move_cooldown(values):
+    if not isinstance(values, (list, tuple)) or len(values) != 2:
+        return None
+    try:
+        low, high = (float(value) for value in values)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return (low, high) if 0.0 < low <= high < math.inf else None
+
+
+def resolve_fast_move_cooldowns(saved):
+    saved = saved if isinstance(saved, dict) else {}
+    return {mode: _parse_fast_move_cooldown(saved.get(mode)) or default
+            for mode, default in FAST_MOVE_COOLDOWN_DEFAULTS.items()}
 
 
 def load_config():
@@ -2356,6 +2376,7 @@ def load_config():
         "attack_pattern": "normal", "jump_attack_delay_min": JUMP_ATTACK_DEFAULT_DELAY[0],
         "jump_attack_delay_max": JUMP_ATTACK_DEFAULT_DELAY[1],
         "fast_move": False, "move_type": "闪现", "dash_key": "space",
+        "fast_move_cooldowns": dict(FAST_MOVE_COOLDOWN_DEFAULTS),
         "kill_threshold": 50,
         "hp_threshold": 30, "mp_threshold": 20,
         "hp_key": "shift", "mp_key": "ctrl",
@@ -2374,12 +2395,11 @@ def load_config():
         "smart_giveup_sec": 10.0,
         "smart_fake_enable": False,
     "smart_attack_times": 2,
-    "dodge_near_monster": False,  # 2026-10-08(用户要求): 怪物近身时是否闪开（**默认关**）
     # ★ 2026-10-14（用户要求）：角色掉血时补放攻击技能 —— **只在智能打怪模式生效**
     #   （盲打本来就自带；站桩不需要。用 self.smart_monster 当闸门天然排除这两者）
     "hp_attack_on": False,        # 默认关
-    "hp_attack_times": 1,        # 放几次（1~5）
-    "dodge_max_sec": 1.5,         # 闪避最多按住多久（1.5~3.0 秒，界面可设）
+    "hp_attack_times": 1,        # 补按几次（1~5）
+    "hp_attack_key": "",         # 留空沿用本轮攻击键
     "rope_cd_on": True,           # 2026-10-08(用户要求找回): 爬绳冷却开关
     "rope_cd_sec": 6.0,           # 刚爬绳/刚下跳成功后多少秒内只选本层点位      # ★ 2026-10-05 用户要求：识别到怪物攻击几次（1~5）；默认 2 次
     # ★ 2026-10-06 用户方案：小地图"黄点"画在角色身上（≈中心），地图上的巡航点/绳顶绳底
@@ -2443,6 +2463,7 @@ def load_config():
         except Exception as e:
             print(f"[WARN] 创建默认配置失败: {e}")
     default["frame_source"] = "capture_card"
+    default["fast_move_cooldowns"] = resolve_fast_move_cooldowns(default.get("fast_move_cooldowns"))
     # ★★ 老配置自动纠正（见 CFG_VALUE_MIGRATIONS 的说明）：
     #   把"还是旧默认值"的键改成新默认值并写回磁盘；用户自己调过的值不动。
     _prev_ids = []
@@ -3560,6 +3581,7 @@ class BoardJumpAttack:
     extra_ms: int
     delays_ms: tuple
     gaps_ms: tuple
+    followup: tuple | None = None
 
 
 class KeyCtrl:
@@ -4010,7 +4032,7 @@ class KeyCtrl:
     def board_jump_active(self):
         return time.monotonic() < self._board_jump_until
 
-    def queue_board_jump_attack(self, jump, attack, hold_ms, extra_ms, delays_ms, gaps_ms):
+    def queue_board_jump_attack(self, jump, attack, hold_ms, extra_ms, delays_ms, gaps_ms, *, followup=None):
         if not self._im.esp32_jump_available():
             self._log("ESP32-S3 跳攻未就绪，请检查串口连接和固件版本。", throttle=3.0)
             return False
@@ -4021,7 +4043,7 @@ class KeyCtrl:
             self._board_jump_epoch += 1
             expires_at = time.monotonic() + self.BOARD_JUMP_QUEUE_MAX_AGE
             command = BoardJumpAttack(self._board_jump_epoch, expires_at, jump, attack, hold_ms, extra_ms,
-                                      tuple(delays_ms), tuple(gaps_ms))
+                                      tuple(delays_ms), tuple(gaps_ms), followup)
             self._board_jump_until = expires_at
             self._board_jump_sent = False
             self._cmd_queue.put(command)
@@ -4049,6 +4071,12 @@ class KeyCtrl:
                 duration = board_jump_duration_ms(hold, extra, command.delays_ms, command.gaps_ms)
                 self._board_jump_sent = True
                 self._board_jump_until = now + duration / 1000 + 0.06
+                if command.followup:
+                    key, delays = command.followup
+                    # 以板载序列确认时刻为准，等跳攻抬键后再由主机补按。
+                    release_delay = self._board_jump_until - now
+                    self.commit_taps(key, (release_delay + delay for delay in delays))
+                    self._board_jump_until += delays[-1] + .20
             finally:
                 if not self._board_jump_sent:
                     self._board_jump_until = 0.0
@@ -5048,8 +5076,6 @@ class AutoBot:
         ("SMART_GIVEUP_SEC",      None, False),  # 用户可配，基准取当前实例值（配置值）
         ("SMART_CHASE_MAX_SEC",   None, False),
         ("SMART_KEEP_SEC",        None, False),
-        ("SMART_BACKOFF_SEC",     None, False),
-        ("SMART_BACKOFF_CD",      None, False),
     )
 
     def _humanize_session_timings(self):
@@ -5182,6 +5208,7 @@ class AutoBot:
         self.fast_move = False
         self.move_type = "闪现"
         self.dash_key = "space"
+        self.fast_move_cooldowns = dict(FAST_MOVE_COOLDOWN_DEFAULTS)
 
         self.buffs = []
         self._buff_cast_until = 0
@@ -5225,10 +5252,9 @@ class AutoBot:
         self._climb_cur_layer = 0
         # ★★ 2026-10-08（用户要求）：爬绳冷却——刚爬绳成功 / 刚下跳成功后的 N 秒内，
         #   只在本层随机点位（本层只有一个就在那一个上循环到达），不刚上来又爬回去。
-        self.dodge_near_monster = False  # 2026-10-08: 近身闪避开关（用户要求默认关）
-        self.hp_attack_on = False      # ★ 2026-10-14：掉血补放技能（只在智能打怪生效）
-        self.hp_attack_times = 1       # 放几次（1~5）
-        self.dodge_max_sec = 1.5         # 闪避最多按住多久（1.5~3.0）
+        self.hp_attack_on = False
+        self.hp_attack_times = 1
+        self.hp_attack_key = ""
         self.rope_cd_on = True
         self.rope_cd_sec = 6.0
         self._rope_cd_until = 0.0
@@ -5396,32 +5422,20 @@ class AutoBot:
         self._smart_turn_tries = 0
         self._smart_turn_retry_at = {}
         self._smart_turn_next_press_at = {}
-        self._smart_backoff_t = 0.0         # 贴身退让的起始时刻（0 = 没在退）
         self._smart_enter_log_t = 0.0       # "怪进入红框"日志限频用
         self._climb_mob_logged = 0.0        # "到爬绳点但有怪"日志限频用
         # ---- 掉血回头找怪：血量掉了但红框里没怪 -> 可能被自己挡住没识别到 ----
         #   · 掉血 + 红框内**有**怪 -> 掉血正常（就是它在打自己），继续打怪，不回头
-        #   · 掉血 + 红框内**没**怪 -> 按当前朝向反方向走 HP_BACK_SEC 秒，把怪让出来
-        self.HP_BACK_SEC = 0.8              # 回头走多久
-        self.HP_DROP_WINDOW = 1.5           # 掉血后多久内还算"刚掉血"
-        self.HP_BACK_COOLDOWN = 3.0         # 两次回头之间至少隔这么久，避免来回摆
+        self.HP_ATTACK_WINDOW = 2.5
         self._hp_attack_until = 0.0
-        self._hp_drop_t = 0.0               # App 血压监控报过来的掉血时刻
-        self._hp_drop_used_t = 0.0          # 已处理过的那次掉血（同一次不重复触发）
-        self._hp_back_t = 0.0               # 本次回头的起始时刻（0 = 没在回头）
-        self._hp_back_dir = "left"          # 回头走的方向
-        self._hp_back_cd_until = 0.0        # 回头冷却截止时刻
         # 视觉朝向可信门槛：左右分差太小就当"看不出来"，不硬判
         self.FACE_MIN_MARGIN = 0.08
         self.FACE_MIN_SCORE = 0.20
+        self._directional_wait_log_at = {}
         self.SMART_TURN_MAX_TRIES = 3
         self.SMART_TURN_HOLD_MIN = 0.10
         self.SMART_TURN_HOLD_MAX = 0.20
         self.SMART_TURN_TIMEOUT = 0.65
-        self.SMART_BACKOFF_SEC = 1.5        # 怪贴到身上时，最多连续退让多久
-        self.SMART_BACKOFF_CD = 1.2         # 退让一次之后至少隔这么久才能再退（否则会一直退不出手）
-        self.SMART_CLOSE_GAP = 2            # 两个框边缘距离小于它 = 快碰到了 -> 退让
-        self._smart_backoff_cd_until = 0.0
         self.SMART_EDGE_MARGIN = 26         # 怪贴到红框竖线这么近 -> 才边走边打（别跟丢）
         self._smart_fake = []               # 假目标黑名单 [(x, y, ts)]
         self.COUNTER_RANGE = 300         # 反击时左右搜索怪物的水平范围（客户端像素）
@@ -5729,7 +5743,7 @@ class AutoBot:
         self.attack_pattern = pattern
         self.jump_attack_delay = delay
 
-    def _jump_attack_steps(self, key, count, *, gap_low=0.0, gap_high=0.0):
+    def _jump_attack_steps(self, key, count, *, gap_low=0.0, gap_high=0.0, followup=None):
         jump = str(self.jkey or "").strip().lower()
         attack = str(key or "").strip().lower()
         if self.attack_pattern != "jump":
@@ -5745,7 +5759,8 @@ class AutoBot:
             delays = tuple(round(random.uniform(*self.jump_attack_delay) * 1000) for _ in range(count))
             gaps = tuple(min(5000, max(0, round(random.uniform(gap_low, gap_high) * 1000)))
                          for _ in range(count - 1))
-            if self.kc.queue_board_jump_attack(jump, attack, hold, 0, delays, gaps):
+            options = {"followup": followup} if followup else {}
+            if self.kc.queue_board_jump_attack(jump, attack, hold, 0, delays, gaps, **options):
                 return board_jump_duration_ms(hold, 0, delays, gaps) / 1000
             return 0.0
         steps = []
@@ -5880,10 +5895,12 @@ class AutoBot:
         else:
             self._enter_nav_horiz()
 
-    def set_fast_move(self, enabled, mtype, dash_key):
+    def set_fast_move(self, enabled, mtype, dash_key, cooldowns=None):
         self.fast_move = enabled
         self.move_type = mtype
         self.dash_key = dash_key
+        if cooldowns is not None:
+            self.fast_move_cooldowns = resolve_fast_move_cooldowns(cooldowns)
 
     # ===== 视觉智能打怪接入 =====
     def set_vision(self, v):
@@ -6308,12 +6325,9 @@ class AutoBot:
         if self.sub_st == self.NAV_STUCK:
             self.sub_st = self.NAV_HORIZ
             self._stuck_phase = "none"
-        # 朝向/退让/等待这几摊状态一起清干净，下次发现怪时从零开始
+        # 退出后清除朝向和等待状态，下次接战重新确认。
         self._smart_reset_turn()
-        self._smart_backoff_t = 0.0
-        self._smart_backoff_cd_until = 0.0
         self._smart_prev_inrange = False
-        self._hp_back_t = 0.0
         self._smart_reset_lock()
         # reason 只用于极少数"值得让用户知道"的退出原因（比如"在红框里打了太久还不死"，
         # 那条本身已经有 🚫 日志了）。"怪清空了/目标消失"属于正常运作 -> 不打印。
@@ -6502,7 +6516,15 @@ class AutoBot:
         self.kc.release("left")
         self.kc.release("right")
 
-    def _smart_turn_for_attack(self, side, now, player):
+    def _log_directional_wait(self, blocker, now, player, live_count=None, *, detail=""):
+        if self.attack_pattern != "normal":
+            return
+        if now < self._directional_wait_log_at.get(blocker, float("-inf")):
+            return
+        self._directional_wait_log_at[blocker] = now + .75
+        self._log_combat_sample("单体出手等待", player, live_count, detail=f" blocker={blocker}{detail}")
+
+    def _smart_turn_for_attack(self, side, now, player, live_count=None):
         if self._smart_turn_side != side:
             self._smart_reset_turn(side)
         vision = self._vision or {}
@@ -6511,65 +6533,92 @@ class AutoBot:
         sent_side, sent_at = self.kc.last_direction_press()
         opposite = "left" if side == "right" else "right"
         held = self.kc.get_pressed()
-        pose_disagrees = (player.face == opposite and player.face_score >= 0.45 and player.face_margin >= 0.12)
+        strong_pose = player.face_score >= 0.45 and player.face_margin >= 0.12
+        pose_disagrees = player.face == opposite and strong_pose
+        pose_confirms = player.face == side and strong_pose
+        turn_elapsed = now - sent_at
+        fresh_after_press = 0 <= frame_age <= min(0.6, turn_elapsed - 0.04)
+        detail = (f" side={side} ack_side={sent_side or '-'} pose={player.face or '-'}"
+                  f" strong_pose={int(strong_pose)} tries={self._smart_turn_tries}")
         if self._smart_released_turn is not None:
             acknowledged, released_at, completed = self._smart_released_turn
             same_ack = sent_side == side and sent_at == acknowledged
-            pose_confirms = (player.face == side and player.face_score >= 0.45 and player.face_margin >= 0.12)
             if not same_ack or now - released_at > 0.35 or pose_disagrees:
                 self._smart_released_turn = None
             elif ((completed or pose_confirms) and {"left", "right"}.isdisjoint(held)
-                  and 0 <= frame_age <= min(0.6, now - sent_at - 0.04)):
+                  and fresh_after_press):
                 self._smart_released_turn = None
                 self._smart_turn_tries = 0
                 self._smart_attack_face = side
                 return True
             elif (not completed and pose_confirms and {"left", "right"}.isdisjoint(held)
-                  and 0 <= frame_age <= now - sent_at < 0.04):
+                  and 0 <= frame_age <= turn_elapsed < 0.04):
+                self._log_directional_wait("turn_frame_after_ack", now, player, live_count, detail=detail)
                 return False
         if self._smart_turn_request is not None:
             requested_at, hold_for = self._smart_turn_request
-            if (sent_side == side and sent_at >= requested_at and now - sent_at >= hold_for
-                    and side in held and opposite not in held
-                    and 0 <= frame_age <= min(0.6, now - sent_at - 0.04)):
+            acknowledged = sent_side == side and sent_at >= requested_at
+            # A clear post-ACK pose can finish a normal attack turn after the minimum hold.
+            early_confirmed = (self.attack_pattern == "normal" and pose_confirms
+                               and turn_elapsed >= self.SMART_TURN_HOLD_MIN)
+            hold_complete = turn_elapsed >= hold_for or early_confirmed
+            if acknowledged and hold_complete and side in held and opposite not in held and fresh_after_press:
                 self.kc.release(side)
                 self._smart_turn_request = None
                 if pose_disagrees:
                     self._smart_attack_face = None
+                    self._log_directional_wait("turn_pose_opposite", now, player, live_count, detail=detail)
                     return False
                 self._smart_turn_tries = 0
                 self._smart_attack_face = side
                 return True
             if now - requested_at < self.SMART_TURN_TIMEOUT:
+                if not acknowledged:
+                    blocker = "turn_waiting_ack"
+                elif not fresh_after_press:
+                    blocker = "turn_frame_after_ack"
+                else:
+                    blocker = "turn_holding" if not hold_complete else "turn_key_state"
+                self._log_directional_wait(blocker, now, player, live_count, detail=detail)
                 return False
+            self._log_directional_wait("turn_timeout", now, player, live_count, detail=detail)
             self.kc.release(side)
             self._smart_turn_request = None
         if self._smart_attack_face == side and sent_side == side and opposite not in held and not pose_disagrees:
-            return 0 <= frame_age <= 0.6
+            if not 0 <= frame_age <= 0.6:
+                self._log_directional_wait("turn_stale_frame", now, player, live_count, detail=detail)
+                return False
+            return True
         if (sent_side == side and side in held and opposite not in held and not pose_disagrees
-                and now - sent_at >= self.SMART_TURN_HOLD_MIN
-                and 0 <= frame_age <= min(0.6, now - sent_at - 0.04)):
+                and turn_elapsed >= self.SMART_TURN_HOLD_MIN and fresh_after_press):
             self._smart_attack_face = side
             self._smart_turn_tries = 0
             return True
         if now < self._smart_turn_retry_at.get(side, 0.0):
+            self._log_directional_wait("turn_retry_cooldown", now, player, live_count, detail=detail)
             return None
         if self._smart_turn_tries >= self.SMART_TURN_MAX_TRIES:
             self._smart_turn_retry_at[side] = now + 1.0
             self.log("转身未确认，暂缓出手")
+            self._log_directional_wait("turn_retry_exhausted", now, player, live_count, detail=detail)
             return None
         if not 0 <= frame_age <= 0.6:
+            self._log_directional_wait("turn_stale_frame", now, player, live_count, detail=detail)
             return False
         self.kc.release(opposite)
         self.kc.release(side)
         if time.monotonic() < self._smart_turn_next_press_at.get(side, 0.0):
+            self._log_directional_wait("turn_repeat_guard", now, player, live_count, detail=detail)
             return False
         self._smart_released_turn = None
         self.kc.hold(side)
         if side in self.kc.get_pressed():
             self._smart_turn_next_press_at[side] = time.monotonic() + .30
-        self._smart_turn_request = (now, random.uniform(self.SMART_TURN_HOLD_MIN, self.SMART_TURN_HOLD_MAX))
+        hold_for = random.uniform(self.SMART_TURN_HOLD_MIN, self.SMART_TURN_HOLD_MAX)
+        self._smart_turn_request = (now, hold_for)
         self._smart_turn_tries += 1
+        self._log_directional_wait("turn_queued", now, player, live_count,
+                                   detail=f"{detail} requested_hold_ms={round(hold_for * 1000)}")
         return False
 
     def _group_can_attack_in_place(self, side, facing, direction_dx):
@@ -6622,81 +6671,9 @@ class AutoBot:
         return ready
 
     def notify_hp_drop(self):
-        if self.sub_st == self.NAV_CLIMBING:
-            return
-        self._hp_drop_t = time.monotonic()
-        if self.smart_monster and self.hp_attack_on and not self.stand_mode and not self.blind_attack:
-            self._hp_attack_until = self._hp_drop_t + self.HP_DROP_WINDOW + 1.0
-
-    def _hp_backtrack_tick(self, now, face, has_mob_in_range):
-        """掉血了但红框里没怪 -> 大概率有怪被自己挡住没识别到，回头走一小段把它让出来。
-
-        规则（按用户要求）：
-          · 掉血 + 红框内有怪 -> 掉血是正常的（就是它在打），继续打怪，绝不回头
-          · 掉血 + 红框内没怪 -> 按当前朝向**反方向**走 HP_BACK_SEC 秒（0.8s）
-          · 两次回头之间隔 HP_BACK_COOLDOWN 秒，避免左右来回摆
-
-        返回事件字典 = 这一帧由回头接管；返回 None = 不用回头，走正常流程。
-        """
-        # ★★★ 2026-10-14（用户要求）：**和「近身闪避」绑定** ——
-        #   用户实测疑虑：不勾选近身闪避时，掉血也会回头找怪（会乱跑）。
-        #   现在改为：**没勾选近身闪避 -> 一律不回头**；勾选了才允许回头。
-        #   （站桩/爬绳那两个例外依然保留，见下面。）
-        if not bool(getattr(self, "dodge_near_monster", False)):
-            self._hp_back_t = 0.0
-            self._hp_drop_used_t = float(getattr(self, "_hp_drop_t", 0.0) or 0.0)
-            return None
-        # ★★ 站桩下"掉血回头看"**降级为一律不做**（用户验收 + 第二嫌疑）：
-        #    它的实现是 `kc.hold(反方向)` 并**按住 HP_BACK_SEC(0.8s) 秒**——
-        #    站桩下这是纯位移（会把人带离站点、甚至带出平台边缘）。
-        #    站桩里"回头"没有意义：站桩只点按转身、怪进红框自然会被打到。
-        #    注意：这里不是靠闸门兜底，而是**先把状态清零、直接返回 None**，
-        #    连 hold 都不发起（闸门只是第二层保险）。
-        if getattr(self, "stand_mode", False) and getattr(self, "_stand_in_point", True):
-            self._hp_back_t = 0.0
-            self._hp_drop_used_t = float(getattr(self, "_hp_drop_t", 0.0) or 0.0)
-            return None
-        # ★★★ 2026-10-03（用户实测）：爬绳状态下"掉血回头"同样一律不做 ——
-        #   它的实现是按住反方向键 0.8 秒，爬绳中按住别的键会直接把上键抢掉 = 掉下绳子、
-        #   按键全乱。与站桩一样：先清零状态再直接返回，绝不发起 hold。
-        if getattr(self, "sub_st", None) == self.NAV_CLIMBING:
-            self._hp_back_t = 0.0
-            self._hp_drop_used_t = float(getattr(self, "_hp_drop_t", 0.0) or 0.0)
-            return None
-        # 红框里有怪 -> 掉血正常，顺便把回头状态清掉
-        if has_mob_in_range:
-            self._hp_back_t = 0.0
-            return None
-        # ① 正在回头：走满 HP_BACK_SEC 秒
-        if self._hp_back_t > 0:
-            if now - self._hp_back_t < self.HP_BACK_SEC:
-                d = self._hp_back_dir
-                self.kc.hold(d)
-                self.kc.release("right" if d == "left" else "left")
-                return {"event": "hp_backtrack"}
-            self._hp_back_t = 0.0
-            self._hp_back_cd_until = now + self.HP_BACK_COOLDOWN
-            self.kc.release("left"); self.kc.release("right")
-            return None
-        # ② 刚掉血 -> 起一次回头（同一次掉血只触发一次，且受冷却限制）
-        if now < self._hp_back_cd_until:
-            return None
-        dt = float(getattr(self, "_hp_drop_t", 0.0) or 0.0)
-        if dt <= 0 or (now - dt) > self.HP_DROP_WINDOW:
-            return None                    # 不是刚掉的血
-        if dt <= float(getattr(self, "_hp_drop_used_t", 0.0) or 0.0):
-            return None                    # 这一次掉血已经处理过了
-        self._hp_drop_used_t = dt
-        if face not in ("left", "right"):
-            return None                    # 朝向都不知道就别乱走
-        self._hp_back_dir = "left" if face == "right" else "right"
-        self._hp_back_t = now
-        self.log("🔄 掉血但红框内没怪（可能被自己挡住了），朝%s回头走 %.1f 秒找找"
-                 % (self._hp_back_dir, self.HP_BACK_SEC))
-        d = self._hp_back_dir
-        self.kc.hold(d)
-        self.kc.release("right" if d == "left" else "left")
-        return {"event": "hp_backtrack"}
+        if (self.sub_st != self.NAV_CLIMBING and self.smart_monster and self.hp_attack_on
+                and not self.stand_mode and not self.blind_attack):
+            self._hp_attack_until = time.monotonic() + self.HP_ATTACK_WINDOW
 
     def _smart_release_for_climb(self):
         """爬绳期间把智能打怪让出来。
@@ -6711,8 +6688,6 @@ class AutoBot:
         self._smart_target_x = None
         self._smart_missed = 0
         self._smart_turn_tries = 0
-        self._smart_backoff_t = 0.0
-        self._hp_back_t = 0.0
         # ★ 2026-10-05：爬绳期间不许按攻击键，所以把"欠的攻击轮次"取消掉；
         #   本来该打的那几下没打完，留一条日志方便排查"怎么少打了"。
         try:
@@ -6825,51 +6800,59 @@ class AutoBot:
             ② `_smart_burst_until` 占住这一轮的时间，期间 tick 直接 return，
                既不去确认"怪还在不在"，也不让巡航转身走掉（掉头走的直接原因）。
         """
-        _n = 1 if single_tap else self._smart_burst_count() + extra_attacks
         attack_key = group_key or self._cur_attack_key
-        # ★★ 2026-10-06（用户实测"设置打几次还是不行" + "两次按键太密集游戏不认"）：
-        #   两个硬约束：
-        #     ① 间隔里必须**加上上一下的按住时长**（Human.tap_hold 上限 0.20s），
-        #        否则下一声"按下"会落在上一声"抬起"之前 -> 键盘状态没变 -> 游戏不认；
-        #     ② 间隔本身要够大（默认 0.24~0.32s，可在 config 里调）：比攻击动画还短的
-        #        连按，游戏会当成同一次攻击丢掉。
+        extra_key = self.hp_attack_key if not single_tap and extra_attacks else ""
+        count = 1 if single_tap else self._smart_burst_count()
+        if not single_tap and not extra_key:
+            count += extra_attacks
         try:
-            _gap_lo = float(getattr(self, "ATK_BURST_GAP_MIN", 0.24))
-            _gap_hi = float(getattr(self, "ATK_BURST_GAP_MAX", 0.32))
-        except Exception:
-            _gap_lo, _gap_hi = 0.24, 0.32
-        if _gap_hi < _gap_lo:
-            _gap_hi = _gap_lo
-        _hold_max = 0.20                      # = Human.tap_hold() 的上限
-        jump_time = self._jump_attack_steps(attack_key, _n, gap_low=_gap_lo, gap_high=_gap_hi)
+            gap_low = float(self.ATK_BURST_GAP_MIN)
+            gap_high = max(gap_low, float(self.ATK_BURST_GAP_MAX))
+        except (AttributeError, TypeError, ValueError):
+            gap_low, gap_high = .24, .32
+        hold = .20  # Human.tap_hold() 的上限
+        extra_delays = []
+        if extra_key:
+            delay = random.uniform(gap_low, gap_high)
+            for index in range(extra_attacks):
+                if index:
+                    delay += hold + random.uniform(gap_low, gap_high)
+                extra_delays.append(delay)
+        followup = (extra_key, tuple(extra_delays)) if extra_key else None
+        jump_time = self._jump_attack_steps(attack_key, count, gap_low=gap_low, gap_high=gap_high,
+                                            followup=followup)
         if jump_time is not None:
-            host_release = 0.0 if self.kc.board_jump_selected() else _hold_max
-            self._smart_burst_tap_end = time.monotonic() + jump_time + host_release
-            self._smart_burst_until = self._smart_burst_tap_end + random.uniform(_gap_lo, _gap_hi)
-            self._smart_tap_t = self._smart_burst_until
-            return _n
-        _gap = 0.0
-        _delays = []
-        for _i in range(1, _n):
-            _gap += _hold_max + random.uniform(_gap_lo, _gap_hi)
-            _delays.append(_gap)
-        try:
-            self.kc.tap(attack_key)      # 第 1 下立刻打
-        except Exception:
-            pass
-        try:
-            if _delays:
-                self.kc.commit_taps(attack_key, _delays)
-        except Exception:
-            pass
-        _tail = random.uniform(_gap_lo, _gap_hi)
-        self._smart_burst_until = time.monotonic() + _gap + _hold_max + _tail
-        # ★★ 2026-10-06（用户要求"整轮打完再确认"）：记下**最后一下攻击抬起**的时刻。
-        #   确认期（smart_hold）要等这一轮**全部打完**才开始算，见 _smart_attack_tick 里
-        #   `_smart_hold_until` 的赋值处。
-        self._smart_burst_tap_end = time.monotonic() + _gap + _hold_max
-        self._smart_tap_t = self._smart_burst_until      # 这一轮打完再开下一轮
-        return _n
+            on_board = self.kc.board_jump_selected()
+            if on_board and jump_time == 0 and extra_key:
+                extra_key = ""
+                count = 0
+            release_delay = jump_time + (0.0 if on_board else hold)
+            if extra_key:
+                if on_board:
+                    release_delay += .06
+                else:
+                    self.kc.commit_taps(extra_key, (release_delay + delay for delay in extra_delays))
+                release_delay += extra_delays[-1] + hold
+        else:
+            delay = 0.0
+            attack_delays = []
+            for _ in range(1, count):
+                delay += hold + random.uniform(gap_low, gap_high)
+                attack_delays.append(delay)
+            try:
+                self.kc.tap(attack_key)
+            except Exception:
+                pass
+            if attack_delays:
+                self.kc.commit_taps(attack_key, attack_delays)
+            release_delay = delay + hold
+            if extra_key:
+                self.kc.commit_taps(extra_key, (release_delay + delay for delay in extra_delays))
+                release_delay += extra_delays[-1] + hold
+        self._smart_burst_tap_end = time.monotonic() + release_delay
+        self._smart_burst_until = self._smart_burst_tap_end + random.uniform(gap_low, gap_high)
+        self._smart_tap_t = self._smart_burst_until
+        return count
 
     def _reset_group_attack_debounce(self):
         self._group_used_key_last_round = False
@@ -7175,8 +7158,9 @@ class AutoBot:
         x, y, width, height = target[1:5]
         target_x, target_y = x + width * .5, y + height * .5
         self._monster_attack = now, target_x
-        if extra:
-            self.log(f"掉血补攻击 {extra} 次")
+        if extra and submitted:
+            extra_key = self.hp_attack_key or attack_key
+            self._log_combat_sample(f"掉血补按键 {extra} 次 key={extra_key.upper()}", player, live_count)
         try:
             lo, hi = self._smart_hold_range()
             base = max(now, float(getattr(self, "_smart_burst_tap_end", 0.0) or 0.0))
@@ -7213,6 +7197,8 @@ class AutoBot:
                 diagnostic = (self._vision or {}).get("role_estimate_diagnostic")
                 if getattr(diagnostic, "stationary_jitter", False):
                     detail += " stationary_jitter=1"
+        if self.attack_pattern == "normal" and not symmetric:
+            detail += f" round_gate_ms={round((self._smart_burst_until - now) * 1000)}"
         self._log_combat_sample(f"提交攻击 {submitted} 次 key={attack_key.upper()} mode={mode} "
                                 f"group_sticky={int(sticky)}{detail} death_count={death_count} "
                                 f"death_overlap={death_overlap} target_xy={target_x:.1f},{target_y:.1f}", player, live_count)
@@ -7248,7 +7234,7 @@ class AutoBot:
         #       站桩并不需要智能打怪这一层；
         #     · 零散判断有一处写反就是"为了追怪走出平台"，而实测症状恰恰是"会掉下来"。
         #   所以这里做成硬闸：站桩下 `_smart_attack_tick` 是**死代码**，
-        #   追怪(`smart_chase`)、后撤(`smart_backoff`)、贴边挪步(③)三条路全部不可达。
+        #   追怪和贴边挪步由此分流。
         #   （KeyCtrl 层的 StandGate 仍是最后的兜底，两条防线互不依赖。）
         if getattr(self, "stand_mode", False):
             self._smart_role_wait_deadline = None
@@ -7343,6 +7329,7 @@ class AutoBot:
                     or self.kc.last_direction_press() != (self._smart_turn_side, released[0])):
                 self._smart_released_turn = None
             self._pause_smart_turn(now)
+            self._log_directional_wait("role_unconfirmed", now, player)
             return {"event": "smart_hold"}
         pbox = player.bbox
         pcx = pbox[0] + pbox[2] * 0.5
@@ -7390,17 +7377,17 @@ class AutoBot:
             sides = {"right" if _cx(mob) > direction_center else "left"
                      for mob in eligible if abs(_cx(mob) - direction_center) >= 8.0}
             if not sides or self._smart_attack_face in sides:
+                self._log_directional_wait("round_cooldown", now, player, len(eligible),
+                                           detail=f" remaining_ms={max(0, round((self._smart_burst_until - now) * 1000))}")
                 return {"event": "smart_burst"}
             self.kc.clear_burst()
             self.kc.clear_jump_attack()
             self._smart_burst_until = self._smart_tap_t = 0.0
 
-        if self.wps and (eligible or not self._smart_active):
-            backtrack = self._hp_backtrack_tick(now, facing, bool(eligible))
-            if backtrack is not None:
-                return backtrack
-
         if not eligible and (not alive or self._smart_active):
+            if self._smart_active:
+                blocker = "target_stale_frame" if not 0 <= age <= .25 else "target_outside_box"
+                self._log_directional_wait(blocker, now, player, 0, detail=f" nearby_count={len(alive)}")
             if self._smart_active and not 0 <= age <= .25:
                 self._pause_smart_turn(now)
                 return {"event": "smart_hold"}
@@ -7539,8 +7526,6 @@ class AutoBot:
         if in_range:
             self._smart_inrange_t = now       # 怪确实在红框里（后面"追上去"要用）
             self._smart_chase_t = 0.0         # 回到框里 -> 追击计时归零
-        pw = int(pbox[2]); mw = int(w)
-        gap = abs(dx) - (pw + mw) * 0.5         # 两个框边缘的距离（<0 = 已经重叠）
 
         # ---- 久攻不死 = 假目标（掉落物/金币打不死）--------------------------------
         lk = self._smart_lock
@@ -7583,38 +7568,6 @@ class AutoBot:
                     self._smart_enter_log_t = now + 3.0
                     self.log("👁️ 智能打怪：怪进入红框 ×%d（目标在 %s），准备攻击（本轮按 %d 次）"
                              % (len(eligible), want, self._smart_burst_count()))
-            # ① 怪已经贴到身上 -> 先拉开一个身位，再回头打（别站在怪身上硬吃伤害）
-            #    ★ 站桩模式例外：站桩的定义就是"不离开点位"，
-            #      退一个身位等于自己离开了，所以站桩里不做这个后撤，
-            #      由 _stand_hold 负责把人拉回点位。
-            #
-            #    ★★ 修了个会"几乎打不出手"的 bug（用户反馈：有怪的时候两次攻击间隔偏长）：
-            #       原来退让窗口一到期就把 _smart_backoff_t 清 0，可下一帧怪还贴着（gap 依旧
-            #       < CLOSE_GAP），于是**立刻又开一个新的 1.5 秒退让窗口** ——
-            #       结果是"退 1.5 秒 → 只打一帧 → 再退 1.5 秒"，怪贴脸时几乎不出手。
-            #       现在退完一次要等 SMART_BACKOFF_CD 秒，期间**正常打**，不许连续退让。
-            if (not symmetric_group and not fast_in_place and now >= self._smart_symmetric_turn_until
-                    and gap < self.SMART_CLOSE_GAP and not getattr(self, "stand_mode", False)):
-                if now < float(getattr(self, "_smart_backoff_cd_until", 0.0) or 0.0):
-                    self._smart_backoff_t = 0.0          # 冷却中：不退让，照常打
-                else:
-                    if self._smart_backoff_t <= 0:
-                        self._smart_backoff_t = now
-                    if (getattr(self, "dodge_near_monster", True)
-                            and (now - self._smart_backoff_t) < max(1.5, min(3.0, float(getattr(self, "dodge_max_sec", 1.5) or 1.5)))
-                            and abs(dx) < pw):
-                        self._smart_reset_turn()
-                        away = "left" if dx > 0 else "right"   # 怪在右边 -> 往左退
-                        self.kc.hold(away)
-                        self.kc.release("right" if away == "left" else "left")
-                        return {"event": "smart_backoff"}
-                    # 退够一个身位了 / 退太久了 -> 记冷却，下面走正常流程回头打
-                    self._smart_backoff_t = 0.0
-                    self._smart_backoff_cd_until = now + float(
-                        getattr(self, "SMART_BACKOFF_CD", 1.2) or 1.2)
-            else:
-                self._smart_backoff_t = 0.0
-
             if review_pending and not group_debounced and now >= self._smart_tap_t:
                 if self._group_review_started_at is None:
                     self._group_review_started_at = now
@@ -7630,7 +7583,7 @@ class AutoBot:
             elif group_mode and not group_key:
                 ready = self._group_fallback_turn(want, now, player, direction_dx, in_place_only=fast_in_place)
             else:
-                ready = self._smart_turn_for_attack(want, now, player)
+                ready = self._smart_turn_for_attack(want, now, player, len(eligible))
             if ready is None:
                 self._smart_turn_tries = 0
                 self.kc.release("left")
@@ -7647,6 +7600,9 @@ class AutoBot:
                         return {"event": "smart_hold"}
                 self._submit_smart_attack(now, target, player, group_key, len(eligible),
                                           symmetric=symmetric_group, sticky=group_debounced, packet=evidence_packet)
+            else:
+                self._log_directional_wait("tap_cooldown", now, player, len(eligible),
+                                           detail=f" remaining_ms={round((self._smart_tap_t - now) * 1000)}")
         else:
             # ★ 红框外的怪【分两种】：
             #   ① 上下层的怪永远不会走进红框 -> 完全不理，交回巡航（老行为，不变）
@@ -7655,7 +7611,6 @@ class AutoBot:
             #                追太久（SMART_CHASE_MAX_SEC）还没进框、
             #                或者绿框消失（由上面的 not alive 分支接管）。
             #   站桩模式例外：站桩就是不离开点位，所以只站住等 SMART_KEEP_SEC。
-            self._smart_backoff_t = 0.0
             # 出了红框 -> 记下来；下次再进框时"第一下立刻打"，不等上一只的间隔
             self._smart_prev_inrange = False
             if getattr(self, "_smart_active", False):
@@ -7797,9 +7752,8 @@ class AutoBot:
         self._smart_reset_turn()
         self._smart_turn_retry_at.clear()
         self._smart_turn_next_press_at.clear()
-        self._smart_backoff_t = 0.0
+        self._directional_wait_log_at.clear()
         self._hp_attack_until = 0.0
-        self._hp_back_t = 0.0; self._hp_back_cd_until = 0.0; self._hp_drop_used_t = 0.0
         self._last_dash_t = 0; self._next_dash_time = 0
         self.kt = None; self.attack_phase = 0; self.attack_dir = None
         self._phase_min_dur = 1.0
@@ -9808,7 +9762,7 @@ class AutoBot:
             if _grace and self.last and self.tgt:
                 dx = self.tgt[0] - self.last[0]
                 if abs(dx) > 5:
-                    self._do_horiz_nav(dx)
+                    self._do_horiz_nav(dx, allow_dash=False)
                 else:
                     self.kc.release("left"); self.kc.release("right")
                 r["event"] = "moving_blind_grace"
@@ -11036,48 +10990,34 @@ class AutoBot:
         now = time.monotonic()
         self.kc.release("down")
 
-        # 根据移动方式设置不同的“不使用”距离阈值
-        if self.move_type == "闪现":
-            # 10像素内不使用闪现，大于10才会闪现
-            dist_threshold = 10
-        elif self.move_type == "二段跳":
-            # 15像素内不使用二段跳，大于15才会二段跳
-            dist_threshold = 15
-        else:
-            # 默认阈值（防止意外出现未设置移动方式的情况）
-            dist_threshold = 7
-
-        can_dash = allow_dash and abs(dx) > dist_threshold and self.fast_move and now >= self._next_dash_time
-
-        # ★ 死区必须 ≤ "到点判定"(ARRIVE_X_THRESHOLD)，否则中间会留一条缝：
-        #   原来这里写死 dx>5 / dx<-5，而到点判定是 |dx|<=4，
-        #   于是 |dx| 正好 = 5 时——既不走（5 不大于 5）、也不判到点（5 不 ≤ 4），
-        #   脚本就一直站着不动，3 秒后被防卡死当成"卡住"来救。
-        #   现在死区跟着到点判定走，两者永远不会再错开。
-        _dead = max(1, int(self.ARRIVE_X_THRESHOLD if tolerance is None else tolerance))
-        if dx > _dead:
-            moving = self._human_hold_dir("right", now)
-            if can_dash and moving:
-                self._last_dash_t = now
-                self._next_dash_time = now + 6.0   # 2026-10-14 用户要求：闪现冷却固定 6 秒
-                if self.move_type == "闪现":
-                    self.kc.tap(self.dash_key)
-                elif self.move_type == "二段跳":
-                    self.kc.tap(self.jkey)
-                    self.kc.delay_tap(self.jkey, Human.jitter(0.3, 0.15))
-        elif dx < -_dead:
-            moving = self._human_hold_dir("left", now)
-            if can_dash and moving:
-                self._last_dash_t = now
-                self._next_dash_time = now + 6.0   # 2026-10-14 用户要求：闪现/二段跳冷却固定 6 秒
-                if self.move_type == "闪现":
-                    self.kc.tap(self.dash_key)
-                elif self.move_type == "二段跳":
-                    self.kc.tap(self.jkey)
-                    self.kc.delay_tap(self.jkey, Human.jitter(0.3, 0.15))
-        else:
-            self.kc.release("left"); self.kc.release("right")
+        dead_zone = max(1, int(self.ARRIVE_X_THRESHOLD if tolerance is None else tolerance))
+        if abs(dx) <= dead_zone:
+            self.kc.release("left")
+            self.kc.release("right")
             self._move_dir = None
+            return
+
+        moving = self._human_hold_dir("right" if dx > 0 else "left", now)
+        mode = self.move_type
+        # 巡航差值是小地图像素。接近航点时用步行完成最后一段。
+        dash_distance = {"闪现": 10, "二段跳": 15}.get(mode)
+        if (not moving or not allow_dash or not self.fast_move
+                or dash_distance is None or abs(dx) <= dash_distance
+                or now < self._next_dash_time or self._dot_sample_at <= self._last_dash_t):
+            return
+
+        low, high = self.fast_move_cooldowns[mode]
+        cooldown = low if low == high else random.uniform(low, high)
+        self._last_dash_t = now
+        if mode == "闪现":
+            self.kc.tap(self.dash_key)
+        else:
+            second_delay = Human.jitter(0.3, 0.15)
+            self.kc.tap(self.jkey)
+            self.kc.delay_tap(self.jkey, second_delay)
+            # 等第二跳发完并松键，再开始下一组。
+            cooldown = max(cooldown, second_delay + .20)
+        self._next_dash_time = now + cooldown
 
     def _human_hold_dir(self, desired, now):
         """拟人换向：方向反转时先回中20~80ms再按新方向，避免机器式瞬间换向。
@@ -12011,6 +11951,28 @@ class App:
         self.dash_key_button = KeyBindingButton(mr2, self.dash_key, on_change=self._save_key_settings)
         self.dash_key_button.grid(row=0, column=3, padx=6)
 
+        cooldowns = resolve_fast_move_cooldowns(self.cfg.get("fast_move_cooldowns"))
+        self._fast_move_cooldown_fields = {}
+        for mode, bounds in cooldowns.items():
+            row = tk.Frame(movf, bg=Theme.BG)
+            row.pack(fill="x", padx=8, pady=(0, 6))
+            row.grid_columnconfigure(0, minsize=90)
+            tk.Label(row, text=f"{mode}冷却", bg=Theme.BG, fg=Theme.TEXT,
+                     font=("Microsoft YaHei", 10)).grid(row=0, column=0, sticky="e")
+            low, high = (tk.StringVar(value=str(value)) for value in bounds)
+            for column, variable, label in ((1, low, "到"), (3, high, "秒")):
+                entry = tk.Entry(row, textvariable=variable, width=7, justify="center",
+                                 bg=Theme.INSET, fg=Theme.TEXT, insertbackground=Theme.TEXT,
+                                 relief="flat", highlightthickness=1, highlightbackground=Theme.BORDER,
+                                 highlightcolor=Theme.ACCENT, font=("Consolas", 10))
+                entry.grid(row=0, column=column, padx=(6, 3), ipady=3)
+                for event in ("<Return>", "<KP_Enter>", "<FocusOut>"):
+                    entry.bind(event, lambda _event, current=mode: self._apply_fast_move_cooldown(current))
+                tk.Label(row, text=label, bg=Theme.BG, fg=Theme.TEXT2,
+                         font=("Microsoft YaHei", 9)).grid(row=0, column=column + 1, sticky="w")
+            error = tk.Label(row, bg=Theme.BG, fg=Theme.WARN, font=("Microsoft YaHei", 9))
+            self._fast_move_cooldown_fields[mode] = (low, high, error)
+
         def _on_fast_move_change(*args):
             enabled = self.fast_move_var.get() == "开"
             self.move_type_cmb.cmb.config(state="readonly" if enabled else "disabled")
@@ -12245,26 +12207,6 @@ class App:
         tk.Label(_rc1, text="秒内只在当前层选点（哪怕只有一个点）", bg=Theme.BG,
                  fg=Theme.TEXT2, font=("Microsoft YaHei", 9)).pack(side="left")
 
-        # --- 近身闪避（2026-10-08 用户要求：改成设置）---
-        _rc2 = tk.Frame(rcf, bg=Theme.BG); _rc2.pack(fill="x", padx=2, pady=(1, 2))
-        self.dodge_var = tk.BooleanVar(value=bool(self.cfg.get("dodge_near_monster", False)))
-        self.dodge_sec_var = tk.StringVar(value=str(self.cfg.get("dodge_max_sec", 1.5)))
-        tk.Checkbutton(_rc2, text="怪物近身时闪开（勾选后闪避回头", variable=self.dodge_var,
-                       command=self._apply_dodge, bg=Theme.BG, fg=Theme.TEXT,
-                       selectcolor=Theme.SURFACE, activebackground=Theme.BG,
-                       font=("Microsoft YaHei", 9)).pack(side="left")
-        _e_rc2 = tk.Entry(_rc2, textvariable=self.dodge_sec_var, width=4, bg="#1a1a2e",
-                          fg="#FFD700", font=("Consolas", 10), insertbackground=Theme.ACCENT,
-                          relief="flat", justify="center")
-        _e_rc2.pack(side="left", padx=(4, 2))
-        for _ev in ("<Return>", "<KP_Enter>", "<FocusOut>"):
-            try:
-                _e_rc2.bind(_ev, lambda _e: self._apply_dodge())
-            except Exception:
-                pass
-        tk.Label(_rc2, text="秒，范围 1.5~3.0）", bg=Theme.BG, fg=Theme.TEXT2,
-                 font=("Microsoft YaHei", 9)).pack(side="left")
-
         # --- 随机发呆（★ 2026-10-13 用户要求：改成勾选，默认勾上；取消勾选就不生效）---
         _rc3 = tk.Frame(rcf, bg=Theme.BG); _rc3.pack(fill="x", padx=2, pady=(0, 8))
         self.human_idle_var = tk.BooleanVar(value=bool(self.cfg.get("human_idle_on", True)))
@@ -12277,10 +12219,9 @@ class App:
             self.bot.human_idle_on = bool(self.cfg.get("human_idle_on", True))
             self.bot.set_stand_jiggle(on=bool(self.cfg.get("stand_jiggle_on", True)),
                                       sec=float(self.cfg.get("stand_jiggle_sec", 100.0) or 100.0))
-            self.bot.dodge_near_monster = bool(self.cfg.get("dodge_near_monster", False))
             self.bot.hp_attack_on = bool(self.cfg.get("hp_attack_on", False))
             self.bot.hp_attack_times = int(self.cfg.get("hp_attack_times", 1) or 1)
-            self.bot.dodge_max_sec = float(self.cfg.get("dodge_max_sec", 1.5) or 1.5)
+            self.bot.hp_attack_key = str(self.cfg.get("hp_attack_key") or "").strip().lower()
         except Exception:
             pass
         try:
@@ -12338,18 +12279,24 @@ class App:
             tk.Label(jump_delay_row, text=separator, bg=Theme.BG, fg=Theme.TEXT2,
                      font=("Microsoft YaHei", 9)).pack(side="left")
         self.attack_pattern_var.trace_add("write", self._on_attack_pattern_change)
-                # 2026-10-14 用户要求：角色掉血时使用攻击技能（只在智能打怪生效）
+        # 掉血后，在下一轮智能攻击中按指定键。
         _haf = tk.Frame(rcf, bg=Theme.BG); _haf.pack(fill="x", padx=2, pady=(0, 4))
         self.hp_attack_on_var = tk.BooleanVar(value=bool(self.cfg.get("hp_attack_on", False)))
         self.hp_attack_times_var = tk.StringVar(value=str(max(1, min(5, int(self.cfg.get("hp_attack_times", 1) or 1)))))
-        tk.Checkbutton(_haf, text="掉血时攻击（仅智能打怪）:", variable=self.hp_attack_on_var,
+        self.hp_attack_key_var = tk.StringVar(value=self.bot.hp_attack_key)
+        tk.Checkbutton(_haf, text="掉血时补按键（仅智能打怪）", variable=self.hp_attack_on_var,
         command=self._on_hp_attack_change, bg=Theme.BG, fg=Theme.TEXT,
         selectcolor=Theme.SURFACE, activebackground=Theme.BG,
         font=("Microsoft YaHei", 9)).pack(side="left")
+        KeyBindingButton(_haf, self.hp_attack_key_var, on_change=self._save_key_settings).pack(
+            side="left", padx=(4, 2))
+        tk.Button(_haf, text="恢复跟随攻击键", command=self._clear_hp_attack_key, bg=Theme.SURFACE,
+                  fg=Theme.TEXT2, activebackground=Theme.ACCENT_BG, activeforeground=Theme.TEXT,
+                  relief="flat", font=("Microsoft YaHei", 9)).pack(side="left", padx=2)
         tk.Entry(_haf, textvariable=self.hp_attack_times_var, width=3, justify="center",
         bg=Theme.SURFACE, fg=Theme.TEXT, insertbackground=Theme.TEXT, bd=1,
         relief="solid").pack(side="left", padx=(6, 2))
-        tk.Label(_haf, text="次（1~5；不勾选=不使用）", bg=Theme.BG, fg=Theme.TEXT2,
+        tk.Label(_haf, text="次（1~5）", bg=Theme.BG, fg=Theme.TEXT2,
         font=("Microsoft YaHei", 9)).pack(side="left")
         self.hp_attack_times_var.trace_add("write", self._on_hp_attack_change)
         self.hp_attack_on_var.trace_add("write", self._on_hp_attack_change)
@@ -17933,8 +17880,12 @@ class App:
         except Exception:
             pass
 
+    def _clear_hp_attack_key(self):
+        self.hp_attack_key_var.set("")
+        self._save_key_settings()
+
     def _on_hp_attack_change(self, *_a):
-        """角色掉血补放技能：勾选才生效；数字自动夹到 1~5；立即生效。"""
+        """应用掉血补按键开关和次数。"""
         if getattr(self, "_ha_busy", False):
             return
         self._ha_busy = True
@@ -18299,34 +18250,6 @@ class App:
         except Exception:
             pass
         self.log("爬绳冷却：%s（%.1f 秒）" % ("开" if on else "关", sec))
-
-    def _apply_dodge(self, _e=None):
-        """近身闪避开关 -> 存配置并立即推给机器人（2026-10-08 用户要求）。"""
-        try:
-            on = bool(self.dodge_var.get())
-        except Exception:
-            on = False
-        try:
-            sec = float(str(self.dodge_sec_var.get()).strip() or 1.5)
-        except Exception:
-            sec = 1.5
-        sec = max(1.5, min(3.0, sec))
-        try:
-            self.dodge_sec_var.set("%.1f" % sec)
-        except Exception:
-            pass
-        self.cfg["dodge_near_monster"] = on
-        self.cfg["dodge_max_sec"] = sec
-        try:
-            self.bot.dodge_near_monster = on
-            self.bot.dodge_max_sec = sec
-        except Exception:
-            pass
-        try:
-            self._save_cfg(_silent=True)
-        except Exception:
-            pass
-        self.log("近身闪避：%s" % ("开（怪贴上来会退开）" if on else "关（贴着怪打，不左右挪）"))
 
     def _apply_vision_conf(self, _e=None):
         """松手：置信度对齐到 0.05 的整数倍，写进 vision_config.json 并热重载。"""
@@ -18732,6 +18655,8 @@ class App:
                                       symmetric_key=self.cfg.get("symmetric_group_attack_key"))
         self.cfg["group_attack_key"] = self.bot.group_attack_key
         self.cfg["dash_key"] = self.dash_key.get()
+        self.bot.hp_attack_key = self.hp_attack_key_var.get().strip().lower()
+        self.cfg["hp_attack_key"] = self.bot.hp_attack_key
         self.cfg["hp_key"] = self.hp_key_var.get()
         self.cfg["mp_key"] = self.mp_key_var.get()
         self.cfg["potion_hotkey"] = self.potion_hotkey_var.get()
@@ -18741,8 +18666,26 @@ class App:
         self._collect_key_settings()
         save_config(self.cfg)
 
+    def _apply_fast_move_cooldown(self, mode, *, save=True):
+        low, high, error = self._fast_move_cooldown_fields[mode]
+        bounds = _parse_fast_move_cooldown((low.get(), high.get()))
+        if bounds is None:
+            error.config(text="请填大于 0 的秒数，且最短不大于最长")
+            error.grid(row=1, column=1, columnspan=4, sticky="w", padx=6)
+            return
+        error.grid_remove()
+        cooldowns = resolve_fast_move_cooldowns(self.cfg.get("fast_move_cooldowns"))
+        if cooldowns[mode] != bounds:
+            cooldowns[mode] = bounds
+            self.cfg["fast_move_cooldowns"] = cooldowns
+            self.bot.fast_move_cooldowns = cooldowns
+            if save:
+                save_config(self.cfg)
+
     def _save_cfg(self, _silent=False):
         self._collect_key_settings()
+        for mode in self._fast_move_cooldown_fields:
+            self._apply_fast_move_cooldown(mode, save=False)
         self._apply_attack_pattern_settings()
         self.cfg["fast_move"] = (self.fast_move_var.get() == "开")
         self.cfg["move_type"] = self.move_type_var.get()
@@ -19122,7 +19065,8 @@ class App:
             self.bot.set_fast_move(
                 self.fast_move_var.get() == "开",
                 self.move_type_var.get(),
-                self.dash_key.get()
+                self.dash_key.get(),
+                self.cfg.get("fast_move_cooldowns"),
             )
             # 问题3修复：bot.start()可能因无航点失败，失败时恢复按钮，不进入"伪运行"
             self._capture_run_paused = False
@@ -19543,8 +19487,7 @@ class App:
                 if self._last_hp is not None and hp < self._last_hp and self.bot.run:
                     if self.bot.st == self.bot.CRUISE:
                         self.log(f"🩸 血量减少: {self._last_hp}% → {hp}%")
-                        # ★ 告诉智能打怪"掉血了"：它会看红框里有没有怪 ——
-                        #   有怪就是正常挨打，继续打；没怪才回头走一段找找（可能被自己挡住）
+                        # 掉血后可在下一轮智能攻击追加指定键。
                         try:
                             self.bot.notify_hp_drop()
                         except Exception:

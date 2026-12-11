@@ -11,6 +11,7 @@ import re
 import threading
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from vision_module.cw_minimap import MAX_MINIMAP_WIDTH
 from vision_module.roi_manager import attack_box_bounds
@@ -33,12 +34,15 @@ def load_bot_code(names):
     source = ast.parse(SOURCE.read_text(encoding="utf-8-sig"), filename=str(SOURCE))
     body = [node for node in source.body if getattr(node, "name", None) in names
             or (isinstance(node, ast.Assign) and any(
-                isinstance(target, ast.Name) and target.id.startswith("STAND_")
+                isinstance(target, ast.Name) and (target.id.startswith("STAND_") or target.id in names)
                 for target in node.targets))]
     return compile(ast.Module(body=body, type_ignores=[]), str(SOURCE), "exec", dont_inherit=True)
 
 
-BOT_CODE = load_bot_code({"_DirectionWatch", "AutoBot", "resolve_jump_attack_delay", "board_jump_duration_ms"})
+BOT_CODE = load_bot_code({
+    "_DirectionWatch", "AutoBot", "resolve_jump_attack_delay", "board_jump_duration_ms",
+    "FAST_MOVE_COOLDOWN_DEFAULTS", "_parse_fast_move_cooldown", "resolve_fast_move_cooldowns",
+})
 CONTROLLER_CODE = load_bot_code({"BoardJumpAttack", "KeyCtrl", "board_jump_duration_ms"})
 
 
@@ -216,7 +220,6 @@ class Simulation:
         self.bot.run = True
         self.bot._model_wanted = lambda: True
         self.bot.SMART_FAKE_ON = False
-        self.bot.dodge_near_monster = False
         self.bot.fast_move = False
         self.bot.attack_pattern = self.pattern
         self.bot.jump_attack_delay = (0.12, 0.21)
@@ -529,6 +532,28 @@ class BoardDispatchTest(unittest.TestCase):
         self.assertEqual(self.commands, [self.sequence, "cancel"])
         self.assertFalse(self.keys.board_jump_active())
 
+    def test_board_schedules_custom_hp_taps_only_after_acknowledged_jump(self):
+        self.assertTrue(self.keys.queue_board_jump_attack(*self.sequence, followup=("f4", (.24, .68))))
+        self.assertEqual(self.keys._burst, [])
+        self.clock.now += .18
+        self.keys._dispatch_line(self.keys._cmd_queue.get_nowait())
+        self.assertEqual(self.commands, [self.sequence])
+        duration = (sum(self.sequence[4]) + sum(self.sequence[5]) + 3 * (2 * self.sequence[2] + self.sequence[3])) / 1000
+        release_at = self.clock.now + duration + .06
+        self.assertEqual([key for _, key, _ in self.keys._burst], ["f4", "f4"])
+        self.assertAlmostEqual(self.keys._burst[0][0], release_at + .24)
+        self.assertAlmostEqual(self.keys._burst[1][0], release_at + .68)
+        self.assertAlmostEqual(self.keys._board_jump_until, release_at + .68 + .20)
+        self.keys.clear_delayed()
+        self.assertEqual(self.keys._burst, [])
+
+    def test_rejected_board_jump_does_not_submit_custom_hp_taps(self):
+        self.keys._im.jump_attack = lambda *args: False
+        self.assertTrue(self.keys.queue_board_jump_attack(*self.sequence, followup=("f4", (.24,))))
+        self.keys._dispatch_line(self.keys._cmd_queue.get_nowait())
+        self.assertFalse(self.keys.board_jump_active())
+        self.assertEqual(self.keys._burst, [])
+
     def test_stop_cancels_even_after_host_estimates_combo_has_ended(self):
         self.assertTrue(self.keys.queue_board_jump_attack(*self.sequence))
         self.keys._dispatch_line(self.keys._cmd_queue.get_nowait())
@@ -569,7 +594,6 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         bot.set_wps({"layers": [{"waypoints": []}]})
         bot.attack_pattern = "normal"
         bot.SMART_ATTACK_TIMES = 1
-        bot.dodge_near_monster = True
         bot.dot = SimpleNamespace(detect=lambda: (False, None, 0.0, None),
                                   cap=SimpleNamespace(frame_source_age=lambda: 0.0))
         human = bot.start.__globals__["Human"]
@@ -748,7 +772,6 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         bot.set_attack_pattern("group", .1, .2)
         bot.set_group_attack_key("s", symmetric_key=" S ")
         bot.SMART_ATTACK_TIMES = 1
-        bot.dodge_near_monster = True
         pressed = []
         sim.keys.tap = pressed.append
 
@@ -1522,7 +1545,6 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         for offsets, expected in (((-46, 42), "s"), (42, "a"), (9, "a")):
             with self.subTest(offsets=offsets):
                 sim, pressed, cast_at = self._start_symmetric_group_on_route()
-                sim.bot.dodge_near_monster = True
                 for sequence, elapsed in enumerate((.03, .13, .23, .33, .43, .53, .63, .73, .83), start=2):
                     self._observe_group_keyframe(sim, cast_at, elapsed, sequence, offsets)
                 self.assertEqual(pressed, ["s", expected])
@@ -1751,12 +1773,139 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         self.assertEqual(len(sim.keys.board_commands), 1)
         self.assertEqual(sim.keys.direction_presses, [sim.side])
 
+    def test_normal_turn_can_finish_at_minimum_with_fresh_reliable_pose_after_ack(self):
+        cases = ("confirmed", "unknown", "opposite", "weak", "stale", "unacknowledged", "jump pattern")
+        for condition in cases:
+            with self.subTest(condition=condition):
+                sim = Simulation(9173)
+                bot = sim.bot
+                bot.set_attack_pattern("jump" if condition == "jump pattern" else "normal", .12, .21)
+                bot.SMART_ATTACK_TIMES = 1
+                bot.SMART_TURN_HOLD_MIN = .10
+                offset = sim.sign * 42
+                sim.observe(other(sim.side), offset)
+                requested_at, _ = bot._smart_turn_request
+                bot._smart_turn_request = (requested_at, .20)
+                sim.observe(sim.side, offset, span=.09)
+                self.assertFalse(sim.keys.attacks)
+                self.assertIn(sim.side, sim.keys.held)
+
+                facing = sim.side
+                if condition == "unknown":
+                    facing = None
+                elif condition == "opposite":
+                    facing = other(sim.side)
+                elif condition == "unacknowledged":
+                    sim.keys.ack = (other(sim.side), requested_at)
+                frame_data = None
+                if condition == "weak":
+                    weak_owner = SimpleNamespace(**vars(bot._vision["player"]))
+                    weak_owner.face_score = .44
+                    frame_data = {"player": weak_owner}
+                captured_at = requested_at + .02 if condition == "stale" else None
+                sim.observe(facing, offset, span=.02, captured_at=captured_at, frame_data=frame_data)
+
+                if condition == "confirmed":
+                    self.assertEqual(sim.keys.attacks, [sim.side])
+                    self.assertFalse(sim.keys.held & HORIZONTAL)
+                else:
+                    self.assertFalse(sim.keys.attacks)
+                    self.assertIn(sim.side, sim.keys.held)
+                    if condition == "unacknowledged":
+                        sim.keys.ack = (sim.side, sim.clock.now)
+                    sim.observe(sim.side, offset, span=.22)
+                    self.assertEqual(sim.keys.attacks, [sim.side])
+
+    def test_directional_attack_does_not_step_away_from_a_touching_monster(self):
+        for side, offset in (("left", -12), ("right", 12)):
+            with self.subTest(side=side):
+                sim = Simulation(9175)
+                bot = sim.bot
+                bot.set_attack_pattern("normal", .12, .21)
+                bot.SMART_ATTACK_TIMES = 1
+                bot.SMART_TURN_HOLD_MIN = bot.SMART_TURN_HOLD_MAX = .10
+
+                sim.observe(side, offset)
+                sim.observe(side, offset, span=.17)
+
+                self.assertEqual(sim.keys.attacks, [side])
+                self.assertNotIn(other(side), sim.keys.direction_presses)
+                self.assertFalse(sim.keys.held & HORIZONTAL)
+
+    def test_hp_drop_does_not_walk_back_but_still_adds_configured_attacks(self):
+        sim = Simulation(9176)
+        bot = sim.bot
+        bot.set_attack_pattern("normal", .12, .21)
+        bot.SMART_ATTACK_TIMES = 1
+        bot.SMART_TURN_HOLD_MIN = bot.SMART_TURN_HOLD_MAX = .10
+        bot.hp_attack_on = True
+        bot.hp_attack_times = 2
+        bot.notify_hp_drop()
+
+        self.assertIsNone(sim.observe(sim.side, None))
+        self.assertEqual(sim.keys.direction_presses, [])
+        self.assertEqual(sim.keys.attacks, [])
+
+        offset = sim.sign * 12
+        sim.observe(sim.side, offset, span=.05)
+        sim.observe(sim.side, offset, span=.17)
+
+        self.assertEqual(sim.keys.attacks, [sim.side])
+        self.assertEqual(len(sim.keys.pending_burst), 2)
+        self.assertNotIn(other(sim.side), sim.keys.direction_presses)
+
+    def test_configured_hp_key_only_replaces_extra_taps(self):
+        sim = Simulation(9177)
+        bot = sim.bot
+        bot.set_attack_pattern("normal", .12, .21)
+        bot.SMART_ATTACK_TIMES = 2
+        bot.ATK_BURST_GAP_MIN = bot.ATK_BURST_GAP_MAX = .25
+        bot.hp_attack_on = True
+        bot.hp_attack_times = 2
+        bot.hp_attack_key = "f4"
+        bot.notify_hp_drop()
+        events, logs = [], []
+        bot.kc.tap = lambda key: events.append((key, 0.0))
+        bot.kc.commit_taps = lambda key, delays: events.extend((key, delay) for delay in delays)
+        bot.log = logs.append
+        mob = (None, 180, 70, 45, 30)
+        bot._submit_smart_attack(sim.clock.now, mob, None, "", 1)
+        self.assertEqual([key for key, _ in events], [bot._cur_attack_key, bot._cur_attack_key, "f4", "f4"])
+        for (_, delay), expected in zip(events, (0., .45, .90, 1.35)):
+            self.assertAlmostEqual(delay, expected)
+        self.assertAlmostEqual(bot._smart_burst_tap_end, sim.clock.now + 1.55)
+        self.assertTrue(any("掉血补按键 2 次 key=F4" in line for line in logs))
+        self.assertTrue(any("提交攻击 2 次" in line for line in logs))
+        events.clear()
+        bot._submit_smart_attack(sim.clock.now, mob, None, "", 1)
+        self.assertEqual([key for key, _ in events], [bot._cur_attack_key, bot._cur_attack_key])
+
+    def test_custom_hp_key_after_host_jump_is_an_ordinary_tap(self):
+        sim = Simulation(9178)
+        bot = sim.bot
+        bot.set_attack_pattern("jump", .15, .15)
+        bot.SMART_ATTACK_TIMES = 1
+        bot.ATK_BURST_GAP_MIN = bot.ATK_BURST_GAP_MAX = .25
+        bot.hp_attack_key = bot.akey
+        jumps, followups = [], []
+
+        def queue_jump(steps):
+            jumps.extend(steps)
+            return True
+
+        bot.kc.queue_jump_attack = queue_jump
+        bot.kc.commit_taps = lambda key, delays: followups.extend((key, delay) for delay in delays)
+        self.assertEqual(bot._smart_burst_start(2), 1)
+        self.assertEqual(jumps, [(0., bot.jkey, "jump_attack_jump"), (.15, bot.akey, "jump_attack_key")])
+        self.assertEqual([key for key, _ in followups], [bot.akey, bot.akey])
+        self.assertAlmostEqual(followups[0][1], .60)
+        self.assertAlmostEqual(followups[1][1], 1.05)
+
     def test_lost_monster_holds_position_for_distinct_frames_before_leaving(self):
         sim = Simulation(9174)
         sim.bot._smart_active = True
         sim.bot._smart_seen_t = sim.clock.now - 1.0
         sim.keys.ack = (sim.side, sim.clock.now - .3)
-        sim.bot.dodge_near_monster = True
         sim.bot.notify_hp_drop()
 
         self.assertEqual(sim.observe(sim.side, None), {"event": "smart_hold"})
@@ -1990,6 +2139,113 @@ class CombatHandoffSimulationTest(unittest.TestCase):
         self.assertEqual(bot._climb_base_y((88, 142), 0), 142)
         bot.set_wps({"layer_bounds": [150], "layers": layers})
         self.assertFalse(bot._climb_gate_ok(88, 152, (88, 147), 0))
+
+    def test_fast_move_cooldown_ranges_load_as_positive_ordered_pairs(self):
+        scope = {"math": math}
+        exec(load_bot_code({
+            "FAST_MOVE_COOLDOWN_DEFAULTS", "_parse_fast_move_cooldown", "resolve_fast_move_cooldowns",
+        }), scope)
+        parse = scope["_parse_fast_move_cooldown"]
+        resolve = scope["resolve_fast_move_cooldowns"]
+
+        self.assertEqual(parse(("1.25", "2.5")), (1.25, 2.5))
+        self.assertEqual(parse((2, 2)), (2.0, 2.0))
+        for invalid in (None, (1,), ("", 2), (0, 1), (-1, 1), (2, 1),
+                        ("nan", 2), (1, "inf")):
+            with self.subTest(invalid=invalid):
+                self.assertIsNone(parse(invalid))
+        self.assertEqual(resolve(None), {"闪现": (1., 1.5), "二段跳": (6., 6.)})
+        self.assertEqual(resolve({"闪现": ["1.2", "2.2"], "二段跳": [4, 3]}),
+                         {"闪现": (1.2, 2.2), "二段跳": (6., 6.)})
+
+    def test_horizontal_flash_uses_selected_range_and_waits_for_a_new_position(self):
+        for distance, direction, interval in ((40, "right", (1.0, 1.5)), (-40, "left", (1.2, 1.2))):
+            with self.subTest(direction=direction):
+                sim = Simulation(9180)
+                bot = sim.bot
+                bot._dot_confidence = .90
+                bot.set_fast_move(True, "闪现", "f", {"闪现": interval})
+                taps = []
+                sim.keys.tap = taps.append
+                randomizer = bot._do_horiz_nav.__func__.__globals__["random"]
+                lower, upper = interval
+                sampled = (lower + upper) / 2
+                with patch.object(randomizer, "uniform", return_value=sampled) as draw:
+                    bot._dot_sample_at = sim.clock.now
+                    bot._do_horiz_nav(distance)
+                    self.assertEqual(taps, ["f"])
+                    self.assertIn(direction, sim.keys.held)
+                    self.assertAlmostEqual(bot._next_dash_time, sim.clock.now + sampled)
+                    if lower != upper:
+                        draw.assert_called_once_with(lower, upper)
+
+                    sim.advance(sampled / 2)
+                    bot._do_horiz_nav(distance)
+                    self.assertEqual(taps, ["f"])
+                    sim.advance(sampled)
+                    bot._do_horiz_nav(distance)
+                    self.assertEqual(taps, ["f"])
+
+                    bot._dot_sample_at = sim.clock.now
+                    bot._do_horiz_nav(10 if distance > 0 else -10)
+                    bot._do_horiz_nav(distance, tolerance=abs(distance))
+                    bot._do_horiz_nav(distance, allow_dash=False)
+                    self.assertEqual(taps, ["f"])
+                    bot._do_horiz_nav(distance)
+                    self.assertEqual(taps, ["f", "f"])
+
+    def test_horizontal_double_jump_uses_its_own_cooldown_and_finishes_both_taps(self):
+        for cooldown in (6.0, 0.1):
+            with self.subTest(cooldown=cooldown):
+                sim = Simulation(9181)
+                bot = sim.bot
+                bot._dot_confidence = .90
+                bot.set_fast_move(True, "二段跳", "f", {"闪现": (1.2, 1.2), "二段跳": (cooldown, cooldown)})
+                taps, delayed = [], []
+                sim.keys.tap = taps.append
+                sim.keys.delay_tap = lambda key, delay: delayed.append((key, delay))
+                bot._dot_sample_at = sim.clock.now
+
+                bot._do_horiz_nav(15)
+                self.assertEqual(taps, [])
+                bot._do_horiz_nav(40)
+                self.assertEqual(taps, [bot.jkey])
+                self.assertEqual(delayed, [(bot.jkey, .3)])
+                if cooldown == 6.0:
+                    self.assertAlmostEqual(bot._next_dash_time, sim.clock.now + 6.0)
+
+                sim.advance(.2)
+                bot._dot_sample_at = sim.clock.now
+                bot._do_horiz_nav(40)
+                self.assertEqual(taps, [bot.jkey])
+                self.assertEqual(len(delayed), 1)
+                sim.advance(cooldown + .5)
+                bot._dot_sample_at = sim.clock.now
+                bot._do_horiz_nav(40)
+                self.assertEqual(taps, [bot.jkey, bot.jkey])
+                self.assertEqual(delayed, [(bot.jkey, .3), (bot.jkey, .3)])
+
+    def test_blind_grace_walks_without_using_fast_move(self):
+        for mode in ("闪现", "二段跳"):
+            with self.subTest(mode=mode):
+                sim = Simulation(9182)
+                bot = sim.bot
+                bot._dot_confidence = .90
+                bot.set_wps({"layers": [{"waypoints": [(40, 100), (90, 100)]}]})
+                bot.tgt = (90, 100)
+                bot.last = (40, 100)
+                bot.smart_monster = bot.blind_attack = False
+                bot.set_fast_move(True, mode, "f")
+                bot._dot_sample_at = bot._blind_move_t = sim.clock.now
+                taps = []
+                sim.keys.tap = taps.append
+                sim.keys.delay_tap = lambda key, delay: taps.append((key, delay))
+
+                result = bot._cruise(False, None)
+
+                self.assertEqual(result["event"], "moving_blind_grace")
+                self.assertEqual(sim.keys.held & HORIZONTAL, {"right"})
+                self.assertEqual(taps, [])
 
     def test_tomb_explicit_drop_stops_blind_movement_and_fast_move(self):
         sim = Simulation(9226)
