@@ -68,6 +68,7 @@ class RoleObservation:
     world_prediction_limit_s: float = STATIONARY_WORLD_ESTIMATE_MAX_AGE
     extended_world_estimate: bool = False
     directional_stationary_estimate: bool = False
+    certified_stationary_world: bool = False
     estimate_diagnostic: RoleEstimateDiagnostic | None = None
     lost_stationary_owner: tuple[tuple, float] | None = None
     pose_status: str = ""
@@ -200,6 +201,7 @@ class StandaloneRoleTracker:
                                          previous_labels=old_labels if old_labels else None)
         self._stationary_world_anchor = self._settling_world_anchor = None
         self._world_screen_anchor = None
+        self._world_screen_stationary = False
         self.last_named = self.last_lock = self.last_facing_at = float("-inf")
         self.last_facing = ""
 
@@ -709,6 +711,41 @@ class StandaloneRoleTracker:
             return None
         return point
 
+    def _certified_world_pose(self, frame, now, packet, prior, *, fresh_native_world, world_blocker):
+        """Verify that a fresh minimap/camera pair still describes the last stationary pose."""
+        if not self._world_screen_stationary:
+            return None
+        anchor = self._world_screen_anchor
+        native_stamp = now + self.clock_offset
+        context = packet.get("world_context") or {}
+        sample = (self._world_screen_sample(context, prior, packet.get("camera_diagnostics") or {}, native_stamp)
+                  if fresh_native_world and not world_blocker else None)
+        steps = context.get("steps", (1., 1.))
+        if (anchor is None or sample is None or context.get("horizontal_moving") is not False
+                or len(steps) != 2 or not all(math.isfinite(step) and step > 0 for step in steps)):
+            self._world_screen_stationary = False
+            return None
+        basis, world, scale, epoch, flow = sample
+        limits = (min(steps[0] * .5, 6. / scale), min(steps[1] * .4, 4. / scale))
+        history = tuple(row for row in prior.get("recent_raw_world") or ()
+                        if row[0] >= self.last_lock + self.clock_offset)
+        if ((basis, scale, epoch) != (anchor.basis, anchor.scale, anchor.flow_epoch)
+                or math.dist(flow, anchor.flow_offset) > 8.
+                or any(abs(value - base) > limit for _, point in (*history, (native_stamp, world))
+                       for value, base, limit in zip(point, anchor.world, limits))):
+            self._world_screen_stationary = False
+            return None
+        if (prior.get("stationary") != (True, True) or prior.get("yellow_moving") != (False, False)
+                or len(history) < 3 or history[-1][0] - history[0][0] < .12):
+            return None
+        point = self._world_observation_pose(frame, now, packet, prior, direction=0, movement_active=False)
+        if point is None:
+            return None
+        if math.dist(point, anchor.feet) > 12. or math.dist(point, prior["screen"]) > 8.:
+            self._world_screen_stationary = False
+            return None
+        return point
+
     def _occluded(self, frame, now, packet, prior, *, stationary_symmetric_combat=False,
                   stationary_directional_combat=False, direction=0, movement_active=False,
                   fresh_native_world=False):
@@ -815,6 +852,18 @@ class StandaloneRoleTracker:
                 world_blocker = "world_screen_out_of_frame"
             elif not prior.get("estimated") or not prior.get("anchored") or projection_delta is None:
                 world_blocker = "world_anchor_invalid"
+
+        certified = (self._certified_world_pose(
+            frame, now, packet, prior, fresh_native_world=fresh_native_world, world_blocker=world_blocker)
+            if not direction and not movement_active else None)
+        if certified is not None:
+            max_age = _WORLD_OBSERVATION_SECONDS
+            stationary_blocker = ""
+            trace["applied_projected_feet"] = certified
+            return estimate("certified_stationary_world", last_bbox=self.last_box, predicted_feet=certified,
+                            prediction_source="world", world_prediction_age_s=age,
+                            world_prediction_limit_s=max_age, extended_world_estimate=True,
+                            certified_stationary_world=True)
 
         if (not world_blocker and minimap_delta is not None and history
                 and stationary_blocker in ("", "minimap_motion_unverified", "stationarity_unverified")
@@ -967,6 +1016,8 @@ class StandaloneRoleTracker:
             self.last_capture = self.last_capture_received = float("-inf")
             self.duplicate_captures = 0
             self._clear_position(now=now)
+        if direction or movement_active:
+            self._world_screen_stationary = False
         received = time.monotonic()
         if now <= self.last_capture:
             self.duplicate_captures += 1
@@ -1022,7 +1073,7 @@ class StandaloneRoleTracker:
         gamma = self.assets.input_gamma(profile) if hasattr(self.assets, "input_gamma") else 1.
         visual_frame = cv2.LUT(frame, _DIM_NAME_TABLE) if gamma == _DIM_NAME_GAMMA else None
         _, packet = locator.process(frame, now + self.clock_offset, direction=direction, render=False,
-                                    visual_frame=visual_frame)
+                                     visual_frame=visual_frame, capture_epoch=stream_epoch)
         yellow_diagnostic = packet.get("yellow_diagnostic")
         if yellow_diagnostic is not None:
             details = json.dumps(yellow_diagnostic, ensure_ascii=False, separators=(",", ":"))
@@ -1083,6 +1134,8 @@ class StandaloneRoleTracker:
                     or occlusion_diagnostic.reason in ("stationary_anchor_hold", "minimap_excursion_pending",
                                                         "moving_world_observation")):
                 options["minimap_world_sample"] = None
+            elif occluded.get("certified_stationary_world"):
+                options["minimap_world_sample"] = (now, *context["world"])
             return RoleObservation(**occluded, **options)
         self.last_box = tuple(bbox)
         self.last_lock = now
@@ -1094,9 +1147,11 @@ class StandaloneRoleTracker:
                   if fresh_native_world and isinstance(anchor_age, (float, int)) and 0 <= anchor_age <= .03
                   else None)
         self._world_screen_anchor = None
+        self._world_screen_stationary = False
         if sample is not None:
             basis, world, scale, epoch, flow = sample
             self._world_screen_anchor = _WorldScreenAnchor(basis, world, feet, scale, epoch, flow)
+            self._world_screen_stationary = not (direction or movement_active) and context.get("horizontal_moving") is False
         previous_anchor = self._stationary_world_anchor
         self._stationary_world_anchor = self._settling_world_anchor = None
         if not direction and context.get("horizontal_moving") is not True:

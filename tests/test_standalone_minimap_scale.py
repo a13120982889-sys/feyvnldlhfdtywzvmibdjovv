@@ -45,6 +45,61 @@ class StandaloneMinimapScaleTests(TestCase):
         self.assertIs(observation, missing)
         self.assertEqual(native_geometry.scale, 1.)
 
+    def test_recent_full_canvas_recovers_an_inner_box_using_current_yellow(self):
+        rng = np.random.default_rng(37)
+        artwork = rng.integers(65, 172, (72, 100), dtype=np.uint8)
+        canvas = b64encode(cv2.imencode('.png', artwork)[1].tobytes()).decode('ascii')
+        geometry = dict(map_id=1, minimap_meta=dict(width=1600, height=1152, canvas=canvas))
+        locator = PlayerLocator(None, dict(locator_settings(1), yellow_diagnostics=True), geometry)
+        tracker = locator.tracker
+        box = (30, 65, 100, 72)
+        tracker.find_minimap_inner_box = Mock(return_value=box)
+
+        def game_frame(image, yellow_x=None, x_offset=0):
+            frame = np.full((188, 234, 3), 20, dtype=np.uint8)
+            x, y, width, height = box
+            x += x_offset
+            frame[y:y + height, x:x + width] = image[:, :, None]
+            if yellow_x is not None:
+                cv2.circle(frame, (x + yellow_x, y + 25), 4, (24, 24, 24), -1)
+                cv2.circle(frame, (x + yellow_x, y + 25), 2, (0, 255, 255), -1)
+            return frame
+
+        initial, _ = locator._observe_minimap(game_frame(artwork, 45), 1., capture_epoch=7)
+        self.assertEqual(initial.subpixel_pos, (45., 25.))
+        self.assertEqual(locator._verified_minimap_canvas[1:], (box, 1.))
+
+        noise = rng.normal(0, 1, artwork.shape)
+        for strength in np.arange(18., 28., .1):
+            softened = np.clip(artwork + noise * strength, 0, 255).astype(np.uint8)
+            current = game_frame(softened, 49)
+            score = locator._full_minimap_score(current, locator.geometry, box)
+            if .81 <= score < .82:
+                break
+        else:
+            self.fail('could not construct a 0.81x canvas sample')
+        tracker.cached_inner_box = None
+        tracker.find_minimap_inner_box.return_value = None
+        recovered, recovered_geometry = locator._observe_minimap(current, 1.35, capture_epoch=7)
+        self.assertEqual(recovered.inner_box, box)
+        self.assertEqual(recovered.subpixel_pos, (49., 25.))
+        self.assertTrue(recovered.yellow_diagnostic["canvas_recheck"])
+        self.assertIsNotNone(recovered_geometry.world(recovered, current))
+        self.assertEqual(locator._verified_minimap_canvas[2], 1.)
+        self.assertIsNone(tracker.cached_inner_box)
+
+        for frame in (game_frame(artwork), game_frame(artwork, 49, x_offset=1)):
+            result, _ = locator._observe_minimap(frame, 1.5, capture_epoch=7)
+            self.assertIsNone(result.inner_box)
+            self.assertFalse(result.is_detected)
+        expired, _ = locator._observe_minimap(current, 2.01, capture_epoch=7)
+        self.assertIsNone(expired.inner_box)
+
+        # Same pixels in a fresh capture session cannot borrow the prior proof.
+        new_epoch, _ = locator._observe_minimap(current, 1.6, capture_epoch=8)
+        self.assertIsNone(new_epoch.inner_box)
+        self.assertIsNone(locator._verified_minimap_canvas)
+
     def test_forest_diagnostic_distinguishes_box_mask_and_outline_failures(self):
         settings = locator_settings("010006110")
         self.assertTrue(settings["yellow_diagnostics"])

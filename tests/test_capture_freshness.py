@@ -247,8 +247,9 @@ class CaptureConsumerTests(TestCase):
         source = SimpleNamespace(sample_issue=sample_issue, capture_issue=lambda: "")
         player = SimpleNamespace(bbox=(1, 1, 2, 2), nameplate_status="人物已锁定")
 
-        def detect(image, _detected, _capture_mono):
+        def detect(image, _detected, _capture_mono, *, stream_epoch):
             nonlocal expired
+            self.assertEqual(stream_epoch, 0)
             if image is expired_during_inference.frame:
                 expired = True
             return player
@@ -324,8 +325,8 @@ class CaptureConsumerTests(TestCase):
                             expired = True
                     return PlayerState(), []
 
-                def track(image, _detection, captured_mono):
-                    seen.append((int(image[0, 0, 0]), captured_mono))
+                def track(image, _detection, captured_mono, *, stream_epoch):
+                    seen.append((int(image[0, 0, 0]), captured_mono, stream_epoch))
                     return PlayerState(predicted=True)
 
                 source = SimpleNamespace(wait_for_new_sample=read,
@@ -344,7 +345,7 @@ class CaptureConsumerTests(TestCase):
                 )
                 with patch.object(stop, "wait", return_value=False):
                     VisionPanel._worker_run(panel, SimpleNamespace(source=source))
-                self.assertEqual(seen, [(1, after.captured_mono)])
+                self.assertEqual(seen, [(1, after.captured_mono, after.epoch)])
                 self.assertEqual(published, [2])
                 self.assertEqual(detector.detect.call_count, 1 if interrupted_at == "capture" else 2)
                 timing = panel._result_timing

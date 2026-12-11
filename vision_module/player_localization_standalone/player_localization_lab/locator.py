@@ -73,6 +73,9 @@ def draw_predicted_feet(canvas, prior):
 
 
 class PlayerLocator:
+    _CANVAS_RECHECK_SECONDS = 1.0
+    _CANVAS_RECHECK_SCORE = .80
+
     def __init__(self, assets, settings, cache_path=None):
         self.settings = dict(settings)
         self.timing = LabTimings()
@@ -101,6 +104,8 @@ class PlayerLocator:
         self._scaled_minimap = None
         self._next_scale_probe = float('-inf')
         self._yellow_diagnostic_at = {}
+        self._minimap_capture_epoch = None
+        self._verified_minimap_canvas = None
         self.screen_scale_context = render_scale_context((768,),adaptive=self.resolution_adaptive,
             correction=settings['world_screen_scale'],automatic=settings.get('world_screen_scale_auto',settings['world_screen_scale']==1.))
         self.geometry = MinimapGeometry(cache_path, settings['minimap_scale']) if cache_path else None
@@ -137,6 +142,7 @@ class PlayerLocator:
         self.cache_path, self.geometry = payload, geometry
         self._scaled_minimap = None
         self._next_scale_probe = float('-inf')
+        self._verified_minimap_canvas = None
         self.kalman = self._new_kalman()
         self.kalman.set_measurement_step(geometry.steps[0])
 
@@ -161,6 +167,7 @@ class PlayerLocator:
         size = tuple(shape[:2])
         if size == self.frame_shape:
             return
+        self._verified_minimap_canvas = None
         self._scaled_minimap = None
         self._next_scale_probe = float('-inf')
         scale = (size[0] / 768. if self.resolution_adaptive else 1.) * self.settings['minimap_scale']
@@ -192,7 +199,62 @@ class PlayerLocator:
         # A partially visible map cannot establish the origin of a new scale.
         return result if score is not None and score >= .82 else None
 
-    def _observe_minimap(self, frame, frame_at):
+    @staticmethod
+    def _full_minimap_score(frame, geometry, box):
+        x, y, width, height = box
+        if (not (0 <= x and 0 <= y and x + width <= frame.shape[1] and y + height <= frame.shape[0])
+                or (height, width) != geometry.grays[0].shape):
+            return None
+        crop = frame[y:y + height, x:x + width]
+        return opaque_canvas_score(crop, geometry.grays[0], geometry.opaque, geometry.scale)
+
+    def _remember_minimap_canvas(self, frame, frame_at, geometry, result):
+        if self.settings.get('minimap_roi') or not self.resolution_adaptive:
+            return
+        box = result.inner_box
+        anchor = self._verified_minimap_canvas
+        if anchor is not None and (anchor[0] is not geometry or anchor[1] != box):
+            self._verified_minimap_canvas = None
+            anchor = None
+        if (geometry is None or not getattr(result, 'is_detected', False)
+                or getattr(result, 'yellow_algorithm', None) != 'outlined'):
+            return
+        if anchor is not None and 0 <= frame_at - anchor[2] < .30:
+            return
+        score = self._full_minimap_score(frame, geometry, box)
+        if score is not None and score >= .82:
+            self._verified_minimap_canvas = geometry, box, frame_at
+
+    def _recheck_minimap_canvas(self, frame, frame_at, geometry, tracker):
+        anchor = self._verified_minimap_canvas
+        if (anchor is None or anchor[0] is not geometry
+                or not 0 < frame_at - anchor[2] <= self._CANVAS_RECHECK_SECONDS):
+            return None
+        box = anchor[1]
+        score = self._full_minimap_score(frame, geometry, box)
+        if score is None or score < self._CANVAS_RECHECK_SCORE:
+            return None
+        x, y, width, height = box
+        # A slightly shifted image must not silently inherit the old world origin.
+        neighbors = ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1))
+        for nx, ny in neighbors:
+            neighbor_score = self._full_minimap_score(frame, geometry, (nx, ny, width, height))
+            if neighbor_score is not None and neighbor_score > score + .01:
+                return None
+        result = tracker.detect(frame, verified_inner_box=box)
+        if result.inner_box != box or not result.is_detected:
+            return None
+        if result.yellow_diagnostic is not None:
+            result.yellow_diagnostic.update(
+                canvas_recheck=True, canvas_recheck_score=round(score, 4),
+                canvas_recheck_age_ms=round((frame_at - anchor[2]) * 1000),
+            )
+        return result
+
+    def _observe_minimap(self, frame, frame_at, *, capture_epoch=None):
+        if capture_epoch != self._minimap_capture_epoch:
+            self._minimap_capture_epoch = capture_epoch
+            self._verified_minimap_canvas = None
         if self.registered_minimap is not None and self.geometry is not None:
             registered = self.registered_minimap(frame, self.geometry.canvas_artwork)
             if registered is not None:
@@ -201,10 +263,20 @@ class PlayerLocator:
             tracker, geometry = self._scaled_minimap
             result = self._verified_full_minimap(frame, tracker, geometry)
             if result is not None:
+                self._remember_minimap_canvas(frame, frame_at, geometry, result)
                 return result, geometry
+            recovered = self._recheck_minimap_canvas(frame, frame_at, geometry, tracker)
+            if recovered is not None:
+                return recovered, geometry
             self._scaled_minimap = None
 
         result = self.tracker.detect(frame)
+        if result.inner_box is not None:
+            self._remember_minimap_canvas(frame, frame_at, self.geometry, result)
+        else:
+            recovered = self._recheck_minimap_canvas(frame, frame_at, self.geometry, self.tracker)
+            if recovered is not None:
+                return recovered, self.geometry
         if (result.inner_box is not None or not self.geometry or not self.resolution_adaptive
                 or self.settings.get('minimap_roi') or not self.minimap_scale_fallbacks
                 or frame_at < self._next_scale_probe):
@@ -269,14 +341,14 @@ class PlayerLocator:
                     yellow=observation.is_detected, world_valid=world is not None,
                     yellow_subpixel=observation.subpixel_pos, yellow_confidence=observation.yellow_confidence)
 
-    def process(self, frame, frame_at, direction=0, *, render=True, visual_frame=None):
+    def process(self, frame, frame_at, direction=0, *, render=True, visual_frame=None, capture_epoch=None):
         total = time.perf_counter_ns()
         self.timing.current = {}
         started = time.perf_counter_ns()
         self._adapt_resolution(frame.shape)
         self.timing.add('resolution_adaptation', started)
         started = time.perf_counter_ns()
-        tr, geometry = self._observe_minimap(frame, frame_at)
+        tr, geometry = self._observe_minimap(frame, frame_at, capture_epoch=capture_epoch)
         self.timing.add('yellow_minimap', started)
         started = time.perf_counter_ns()
         minimap_scale = geometry.scale if geometry else self.effective_minimap_scale

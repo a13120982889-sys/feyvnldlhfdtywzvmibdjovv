@@ -1,12 +1,13 @@
 from dataclasses import replace
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 from test_combat_handoff_simulation import Simulation, other
 from vision_module.standalone_role import RoleEstimateDiagnostic
-from vision_module.vision_panel import VisionPanel
+from vision_module.vision_panel import PlayerState, VisionPanel
 
 
 class DirectionalWorldRepeatTests(unittest.TestCase):
@@ -183,6 +184,48 @@ class DirectionalWorldVisionTests(unittest.TestCase):
                 state.estimate_diagnostic = replace(diagnostic, **replacement)
                 self.assertIsNone(
                     panel._directional_observation(sample, state, "other", [live], check_level=False))
+
+    def test_certified_directional_packet_has_independent_freshness_and_lease(self):
+        panel = VisionPanel.__new__(VisionPanel)
+        panel.cfg = {}
+        panel._nearby_map = ("other",)
+        panel.frame_source = object()
+        panel._group_attack = False
+        panel.role_movement_active = lambda: False
+        panel._stationary_directional_combat_lease = (500.3, 500.8, panel._nearby_map, panel.frame_source)
+        dead = (.91, 175, 50, 28, 35)
+        live = (.91, 122, 57, 30, 40)
+        panel.yolo = SimpleNamespace(supports_dying_observation=True, dying_detections=(dead,))
+        sample = SimpleNamespace(epoch=4, sequence=12, captured_at=1000.5, captured_mono=500.5,
+                                 frame=np.zeros((120, 220, 3), dtype=np.uint8))
+        diagnostic = RoleEstimateDiagnostic(
+            "certified_stationary_world", lock_age_s=.70, limit_s=1.,
+            stationarity_trace=dict(direction=0, horizontal_moving=False, confirmed_feet=(90, 97)),
+        )
+        state = PlayerState(locked=True, predicted=True, prediction_source="world",
+                            extended_world_estimate=True, certified_stationary_world=True,
+                            world_prediction_age_s=.70, world_prediction_limit_s=1.,
+                            minimap_world_sample=(500.5, 700., 540.),
+                            predicted_feet=(94, 97), last_confirmed_bbox=(77, 43, 26, 54),
+                            estimate_diagnostic=diagnostic)
+
+        with patch("vision_module.vision_panel.time.monotonic", return_value=500.65):
+            vote = panel._directional_observation(sample, state, "other", [live], check_level=False)
+            self.assertTrue(vote["certified_stationary_world"])
+            self.assertEqual(vote["owner_age_s"], .70)
+            self.assertEqual(vote["owner_limit_s"], 1.)
+            self.assertEqual(vote["live_mobs"], (live,))
+            self.assertEqual(vote["dying_mobs"], (dead,))
+            for invalid in (replace(state, minimap_world_sample=(500.49, 700., 540.)),
+                            replace(state, estimate_diagnostic=replace(diagnostic, reason="moving_world_observation")),
+                            replace(state, certified_stationary_world=False)):
+                self.assertIsNone(panel._directional_observation(sample, invalid, "other", [live], check_level=False))
+            panel.role_movement_active = lambda: True
+            self.assertIsNone(panel._directional_observation(sample, state, "other", [live], check_level=False))
+
+        panel.role_movement_active = lambda: False
+        with patch("vision_module.vision_panel.time.monotonic", return_value=500.701):
+            self.assertIsNone(panel._directional_observation(sample, state, "other", [live], check_level=False))
 
     def test_held_needs_a_current_stationary_minimap_vote_and_real_flash(self):
         panel = VisionPanel.__new__(VisionPanel)

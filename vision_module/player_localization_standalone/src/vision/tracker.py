@@ -1188,7 +1188,7 @@ class MinimapTracker:
         # 不能缓存固定默认框；默认框落在内部纹理上会持续污染世界坐标。
         return None
 
-    def detect(self, full_game_frame: np.ndarray) -> TrackerResult:
+    def detect(self, full_game_frame: np.ndarray, *, verified_inner_box=None) -> TrackerResult:
         """
         处理单帧游戏画面，提取角色位置及小地图状态。
         """
@@ -1214,7 +1214,7 @@ class MinimapTracker:
 
         # 2. 定位内部小地图边界。自动缓存也要做轻量几何复检：切图
         # 加载帧可能曾把内部纹理误当画布，不能让该错误保持到下次切图。
-        if self.cached_inner_box is not None and not self._manual_inner_box_locked:
+        if verified_inner_box is None and self.cached_inner_box is not None and not self._manual_inner_box_locked:
             cbx, cby, cbw, cbh = self.cached_inner_box
             max_x, min_w, min_h = self._auto_box_geometry_limits()
             if not (
@@ -1268,17 +1268,18 @@ class MinimapTracker:
                             self.position_history.clear()
                         else:
                             self._auto_box_stable_confirmations += 1
-        if self.cached_inner_box is None:
+        if verified_inner_box is None and self.cached_inner_box is None:
             self.cached_inner_box = self.find_minimap_inner_box(roi_img)
             if self.cached_inner_box is not None:
                 self._last_auto_box_background_check = now
                 self._auto_box_background_misses = 0
                 self._auto_box_stable_confirmations = 0
 
-        if not self.cached_inner_box:
+        inner_box = verified_inner_box or self.cached_inner_box
+        if inner_box is None:
             return res
 
-        bx, by, bw, bh = self.cached_inner_box
+        bx, by, bw, bh = inner_box
         # 边界防溢出
         bx = max(0, min(bx, roi_img.shape[1] - 10))
         by = max(0, min(by, roi_img.shape[0] - 10))
@@ -1301,7 +1302,7 @@ class MinimapTracker:
         inner_map = roi_img[by:by+bh, bx:bx+bw]
         res.inner_box = (sx + bx, sy + by, bw, bh)
         if diagnostic is not None:
-            diagnostic.update(raw_inner_box=self.cached_inner_box, manual_box=self._manual_inner_box_locked,
+            diagnostic.update(raw_inner_box=inner_box, manual_box=self._manual_inner_box_locked,
                               box_confirmations=self._auto_box_stable_confirmations,
                               box_background_misses=self._auto_box_background_misses)
 
@@ -1463,6 +1464,8 @@ class MinimapTracker:
                 ].copy()
                 self._yellow_dot_template_mask = best_cand["mask"]
 
+        if verified_inner_box is not None and (res.yellow_confidence is None or res.yellow_confidence < .75):
+            return res
         if detected_xy:
             cx_f, cy_f = detected_xy
             res.is_detected = True

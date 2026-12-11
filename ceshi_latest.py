@@ -4876,6 +4876,7 @@ class AutoBot:
     
     LOST_RESET_TIMEOUT = 1.0
     FRAME_STALE_MAX = 1.0
+    CERTIFIED_ROLE_MAX_AGE = 1.0
     # ★ 2026-10-13（用户要求）：15 秒没到巡航点就换点 -> 改成 20 秒
     NAV_TIMEOUT = 20.0
     CLIMB_TIMEOUT = 15.0  # M2修复：爬绳状态时间超时保护
@@ -7559,14 +7560,13 @@ class AutoBot:
             return packet
         return None
 
-    def _lost_symmetric_ready(self, packet, wall_now):
+    def _stationary_symmetric_repeat_ready(self, packet, wall_now):
         state = self._symmetric_evidence
         last_cast = state.last_supported_s_at
         owner_age = packet.get("owner_age_s")
         captured_mono = packet.get("captured_mono")
         frame_age = wall_now - packet["capture_ts"]
-        return (packet.get("owner_state") == "lost_stationary" and packet.get("player_status") == "lost"
-                and packet.get("owner_bbox") is not None and packet.get("dying_supported", False)
+        return (packet.get("owner_bbox") is not None and packet.get("dying_supported", False)
                 and not packet.get("dying_mobs") and not state.lost_fallback_used and last_cast is not None
                 and captured_mono is not None and captured_mono > last_cast
                 and 0 <= time.monotonic() - last_cast <= LOST_STATIONARY_S_MAX_AGE
@@ -7575,12 +7575,38 @@ class AutoBot:
                 and self._stationary_symmetric_combat()
                 and self.kc.last_direction_press()[1] <= last_cast)
 
+    def _lost_symmetric_ready(self, packet, wall_now):
+        return (packet.get("owner_state") == "lost_stationary" and packet.get("player_status") == "lost"
+                and self._stationary_symmetric_repeat_ready(packet, wall_now))
+
+    def _certified_symmetric_ready(self, player, packet, wall_now):
+        vision = self._vision or {}
+        timing = vision.get("timing") or {}
+        captured_mono = packet.get("captured_mono")
+        now = time.monotonic()
+        return (getattr(player, "certified_stationary_world", False)
+                and packet.get("certified_stationary_world", False)
+                and packet.get("owner_state") == getattr(player, "prediction_source", "") == "world"
+                and packet.get("player_status") == self._combat_player_status(player) == "estimated"
+                and not vision.get("provisional_role_frame")
+                and packet.get("map_id") and packet["map_id"] == vision.get("map_id")
+                and packet.get("capture_epoch") is not None and packet["capture_epoch"] == timing.get("capture_epoch")
+                and packet.get("capture_sequence") is not None
+                and packet["capture_sequence"] == timing.get("capture_sequence")
+                and captured_mono is not None and captured_mono == timing.get("captured_mono")
+                and 0 <= now - captured_mono <= .25 and packet.get("owner_age_s") is not None
+                and 0 < packet["owner_age_s"] <= packet["owner_age_s"] + (now - captured_mono) <= self.CERTIFIED_ROLE_MAX_AGE
+                and self._symmetric_evidence.armed
+                and self._stationary_symmetric_repeat_ready(packet, wall_now))
+
     def _symmetric_continuation(self, player, packet, wall_now, min_targets):
         if packet is None:
             return None
         state = self._symmetric_evidence
         status = self._combat_player_status(player)
         fresh_vote = state.stamp != state.consumed_at
+        if status != "confirmed" and state.lost_fallback_used:
+            return None
         if status == "lost":
             if not fresh_vote or not self._lost_symmetric_ready(packet, wall_now):
                 return None
@@ -7593,6 +7619,17 @@ class AutoBot:
             return None
         owner_age = packet.get("owner_age_s")
         if status == "estimated":
+            if getattr(player, "certified_stationary_world", False) or packet.get("certified_stationary_world", False):
+                if not fresh_vote or not self._certified_symmetric_ready(player, packet, wall_now):
+                    return None
+                owner = packet["owner_bbox"]
+                left, top, right, bottom = attack_box_bounds(owner, self.attack_range_px, self.attack_box_h)
+                live = tuple(mob for mob in state.live if self._same_layer(owner, mob)
+                             and left <= mob[1] + mob[3] * .5 <= right
+                             and top <= mob[2] + mob[4] * .5 <= bottom)
+                if len(live) >= max(2, min_targets):
+                    return live, len(live), True, "certified_world_estimate"
+                return None
             if not self._stationary_symmetric_combat():
                 return None
             if state.owner_state == "world":
@@ -7672,7 +7709,8 @@ class AutoBot:
     def _submit_smart_attack(self, now, target, player, group_key, live_count, *, symmetric=False, sticky=False,
                              evidence="", packet=None, lost_fallback=False, directional_followup=False):
         extra = 0
-        single_tap = lost_fallback or directional_followup
+        certified_fallback = evidence == "certified_world_estimate"
+        single_tap = lost_fallback or certified_fallback or directional_followup
         if not directional_followup:
             if not single_tap and self.hp_attack_on and 0 < self._hp_attack_until and now <= self._hp_attack_until:
                 extra = max(1, min(5, int(self.hp_attack_times)))
@@ -7681,7 +7719,7 @@ class AutoBot:
         submitted = self._smart_burst_start(extra, group_key=group_key, single_tap=single_tap)
         self._group_used_key_last_round = bool(group_key)
         state = self._symmetric_evidence
-        if lost_fallback:
+        if lost_fallback or certified_fallback:
             state.lost_fallback_used = True
         elif not symmetric:
             state.last_supported_s_at = None
@@ -7718,7 +7756,7 @@ class AutoBot:
                 self._directional_contact = self._DirectionalContact(
                     now, ack, tuple(target[1:5]), vision.get("map_id"),
                     (vision.get("timing") or {}).get("capture_epoch"),
-                    stationary_until=first_tap + .75 if first_tap is not None else None)
+                    stationary_until=first_tap + self.CERTIFIED_ROLE_MAX_AGE if first_tap is not None else None)
         if (self.attack_pattern == "normal" and submitted == 1 and not extra and not directional_followup
                 and self._smart_burst_first_tap_at is not None):
             self._record_normal_turn_attempt(now, target, player, live_count)
@@ -7749,6 +7787,9 @@ class AutoBot:
             if lost_fallback:
                 proof_age = round(packet["owner_age_s"] * 1000) + evidence_age
                 detail += f" lost_fallback=1 lost_proof_age_ms={proof_age}"
+            if packet.get("certified_stationary_world"):
+                proof_age = round(packet["owner_age_s"] * 1000) + evidence_age
+                detail += f" certified_stationary_world=1 certified_proof_age_ms={proof_age}"
             if evidence == "world_estimate":
                 trace = packet.get("group_diagnostic") or {}
                 recovery = trace.get("recoveries", {}).get("group_preview", {})
@@ -7793,6 +7834,8 @@ class AutoBot:
             return False
         lost_fallback = packet.get("owner_state") == "lost_stationary"
         if lost_fallback and not self._lost_symmetric_ready(packet, wall_now):
+            return False
+        if evidence == "certified_world_estimate" and not self._certified_symmetric_ready(player, packet, wall_now):
             return False
         self._symmetric_evidence.consumed_at = self._symmetric_evidence.stamp
         self._submit_smart_attack(now, target, player, self.group_attack_key, live_count, symmetric=True,
@@ -7910,11 +7953,11 @@ class AutoBot:
             return max(self._smart_tap_t, self._normal_next_single_attack_at)
         return self._smart_tap_t
 
-    def _recent_directional_contact(self, now, vision):
+    def _recent_directional_contact(self, now, vision, *, max_age=.90):
         contact = self._directional_contact
         if (self.attack_pattern != "normal" or not self._smart_active or now < self._smart_attack_ready_at()
                 or self.st != self.CRUISE or self._jp_seq
-                or contact is None or not 0 <= now - contact.submitted_at <= .90
+                or contact is None or not 0 <= now - contact.submitted_at <= max_age
                 or contact.map_id != vision.get("map_id")
                 or contact.capture_epoch != (vision.get("timing") or {}).get("capture_epoch")
                 or self._smart_turn_request is not None or self._smart_released_turn is not None
@@ -7923,21 +7966,25 @@ class AutoBot:
             return None
         return contact
 
-    @staticmethod
-    def _current_directional_observation(vision, now, wall_now):
+    def _current_directional_observation(self, vision, now, wall_now):
         packet = vision.get("directional_observation")
-        if packet is None or not packet["dying_supported"]:
+        if packet is None or not packet["dying_supported"] or vision.get("provisional_role_frame"):
             return None
         timing = vision.get("timing") or {}
         stamp = vision.get("capture_ts", vision.get("frame_ts", 0.0))
         captured = packet["captured_mono"]
         age = now - captured
+        fresh_limit = owner_limit = .25
+        if packet.get("certified_stationary_world"):
+            fresh_limit, owner_limit = .20, packet.get("owner_limit_s")
+            if owner_limit is None or not 0 < owner_limit <= self.CERTIFIED_ROLE_MAX_AGE:
+                return None
         if (stamp != packet["capture_ts"] or vision.get("map_id") != packet["map_id"]
                 or timing.get("capture_epoch") != packet["capture_epoch"]
                 or timing.get("capture_sequence") != packet["capture_sequence"]
                 or timing.get("captured_mono") != captured
-                or not 0 <= wall_now - stamp <= .25 or not 0 <= age <= .25
-                or not 0 <= packet["owner_age_s"] + age <= .25):
+                or not 0 <= wall_now - stamp <= fresh_limit or not 0 <= age <= fresh_limit
+                or not 0 <= packet["owner_age_s"] + age <= owner_limit):
             return None
         return packet
 
@@ -7947,11 +7994,16 @@ class AutoBot:
         if (self._directional_world_repeat_used or not self._smart_prev_inrange
                 or self._combat_player_status(player) != "estimated" or position not in ("world", "held")):
             return False
-        contact = self._recent_directional_contact(now, vision)
+        certified = bool(getattr(player, "certified_stationary_world", False))
+        contact = self._recent_directional_contact(now, vision, max_age=self.CERTIFIED_ROLE_MAX_AGE if certified else .90)
         packet = self._current_directional_observation(vision, now, wall_now)
         if (contact is None or packet is None or packet["position_source"] != position
+                or certified != bool(packet.get("certified_stationary_world", False))
                 or not 0 < packet["owner_age_s"] or packet["captured_mono"] <= contact.submitted_at
                 or not 0 < contact.ack[1] <= packet["captured_mono"] - .12):
+            return False
+        if certified and (position != "world" or not contact.map_id or contact.capture_epoch is None
+                          or self._stationary_directional_combat() is None):
             return False
         owner = packet["owner_bbox"]
         center = owner[0] + owner[2] * .5
@@ -7960,13 +8012,15 @@ class AutoBot:
         for mob in packet["live_mobs"]:
             dx = (mob[1] + mob[3] * .5 - center) * sign
             if (12 <= dx <= self.attack_range_px and self._same_layer(owner, mob)
-                    and self._box_y_ok(mob, owner) and self._group_live_target(mob, packet["dying_mobs"])):
+                    and self._box_y_ok(mob, owner) and self._group_live_target(mob, packet["dying_mobs"])
+                    and (not certified or self._group_box_matches(contact.target, mob[1:5]))):
                 eligible.append((dx, mob))
         if not eligible:
             return False
         target = min(eligible, key=lambda row: row[0])[1]
         self._directional_world_repeat_used = True
-        self._submit_smart_attack(now, target, player, "", len(eligible), evidence=f"directional_{position}_estimate",
+        evidence = "directional_certified_world" if certified else f"directional_{position}_estimate"
+        self._submit_smart_attack(now, target, player, "", len(eligible), evidence=evidence,
                                   packet=packet, directional_followup=True)
         return True
 

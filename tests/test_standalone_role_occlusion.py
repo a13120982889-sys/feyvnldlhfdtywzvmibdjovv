@@ -64,19 +64,19 @@ class StandaloneRoleOcclusionTests(TestCase):
             packet["prior"].update(self.world_prior)
         return frame, packet
 
-    def _seed_world_screen_observation(self):
+    def _seed_world_screen_observation(self, *, stationary=False):
         maps = {map_id: {"map_id": int(map_id)} for map_id in ("1", "2")}
         self.tracker.geometry = SimpleNamespace(get=maps.get, close=Mock())
         self.world = 0.
         self.world_context = dict(world_basis=("test", 1, (3, 60, 99, 123)), steps=(8., 8.),
-                                  horizontal_moving=True)
+                                  horizontal_moving=not stationary)
         self.world_prior = dict(screen=FEET, anchor_age=0., source="background_flow",
                                 yellow_moving=(True, False))
         self.packet["camera_diagnostics"] = dict(flow_epoch=7, flow_valid=True, flow_at=9.95,
                                                   flow_offset=(10., 0.), flow_quality=.85)
         self.packet.update(yellow=True, observed=True)
         return self.tracker.update(self.frame, 10., map_id="1", confirmed_map_id="1", stream_epoch=14,
-                                   direction=1, movement_active=True)
+                                   direction=0 if stationary else 1, movement_active=not stationary)
 
     def _moving_world_observation(self, age, *, dx=80., dy=0., camera_dx=-8., direction=1,
                                   camera_changes=None, prior_changes=None, context_changes=None,
@@ -166,6 +166,75 @@ class StandaloneRoleOcclusionTests(TestCase):
                 self.assertIsNone(result.last_bbox)
                 self.assertIsNone(result.predicted_feet)
                 self.assertNotEqual(result.estimate_diagnostic.reason, "moving_world_observation")
+
+    def _certified_stationary_observation(self, age, *, prior_changes=None, **kwargs):
+        now = 10. + age
+        world = (200. + kwargs.get("dx", 2.), 300. + kwargs.get("dy", 0.))
+        history = tuple((now - offset, world) for offset in (.15, .075, 0.))
+        prior = dict(recent_raw_world=history, stationary=(True, True), yellow_moving=(False, False),
+                     source="world_stationary")
+        prior.update(prior_changes or {})
+        context = {"horizontal_moving": False, **kwargs.pop("context_changes", {})}
+        options = dict(dx=2., camera_dx=-1., direction=0, movement_active=False)
+        options.update(kwargs)
+        return self._moving_world_observation(
+            age, prior_changes=prior, context_changes=context, **options)
+
+    def test_certified_stationary_world_uses_current_sample_but_keeps_absolute_visual_age(self):
+        self.assertEqual(self._seed_world_screen_observation(stationary=True).bbox, BODY)
+        for age in (.30, .65, 1.):
+            with self.subTest(age=age):
+                result = self._certified_stationary_observation(age)
+                self.assertTrue(result.certified_stationary_world)
+                self.assertTrue(result.extended_world_estimate)
+                self.assertEqual(result.estimate_diagnostic.reason, "certified_stationary_world")
+                self.assertEqual(result.estimate_diagnostic.world_blocker, "")
+                self.assertEqual(result.estimate_diagnostic.stationary_blocker, "")
+                self.assertEqual(result.estimate_diagnostic.stationarity_trace["confirmed_feet"], FEET)
+                self.assertEqual(result.prediction_source, "world")
+                self.assertEqual(result.predicted_feet, (FEET[0] + 1, FEET[1]))
+                self.assertEqual(result.minimap_world_sample, (10. + age, 202., 300.))
+                self.assertAlmostEqual(result.world_prediction_age_s, age)
+                self.assertEqual(result.world_prediction_limit_s, 1.)
+                self.assertEqual(result.facing, "")
+                self.assertIsNone(result.bbox)
+                self.assertIsNone(result.feet)
+                self.assertIsNone(result.lost_stationary_owner)
+                self.assertEqual(self.tracker.last_lock, 10.)
+        expired = self._certified_stationary_observation(1.01)
+        self.assertFalse(expired.certified_stationary_world)
+        self.assertIsNone(expired.world_prediction_age_s)
+        self.assertIsNone(expired.predicted_feet)
+
+    def test_certified_stationary_world_revokes_uncertain_pose_without_refreshing_anchor(self):
+        cases = (
+            ("movement command", dict(direction=1, movement_active=True)),
+            ("vertical input before dot moves", dict(direction=0, movement_active=True)),
+            ("vertical movement", dict(dy=7.)),
+            ("world displacement", dict(dx=8., camera_dx=-1.)),
+            ("camera discontinuity", dict(camera_changes={"flow_epoch": 8})),
+            ("camera motion", dict(camera_dx=10.)),
+            ("map changed", dict(map_id="2")),
+            ("new capture epoch", dict(stream_epoch=15)),
+            ("missing current world", dict(world_available=False)),
+            ("insufficient stationary history", dict(prior_changes={"recent_raw_world": ()})),
+            ("identity conflict", dict(prior_changes={"conflicted": True})),
+        )
+        for label, arguments in cases:
+            with self.subTest(case=label):
+                self.tracker.calibration_scope = None
+                self.assertEqual(self._seed_world_screen_observation(stationary=True).bbox, BODY)
+                uncertain = self._certified_stationary_observation(.30, **arguments)
+                self.assertFalse(uncertain.certified_stationary_world)
+                self.assertIsNone(uncertain.world_prediction_age_s)
+                self.assertIsNone(uncertain.lost_stationary_owner)
+        # A late return to the same row cannot erase a real intervening move.
+        self.tracker.calibration_scope = None
+        self.assertEqual(self._seed_world_screen_observation(stationary=True).bbox, BODY)
+        self._certified_stationary_observation(.12, direction=1, movement_active=True)
+        without_visual = self._certified_stationary_observation(.55)
+        self.assertFalse(without_visual.certified_stationary_world)
+        self.assertIsNone(without_visual.world_prediction_age_s)
 
     def test_capture_not_new_holds_four_frames_without_renewing_world_or_crossing_scope(self):
         with patch("vision_module.standalone_role.time.monotonic", return_value=50.) as wall:

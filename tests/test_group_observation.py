@@ -126,6 +126,61 @@ class GroupObservationTests(TestCase):
         self.assertEqual((fallback["owner_state"], fallback["player_status"]), ("held", "lost"))
         self.assertEqual(fallback["live_mobs"], (old_mob,))
 
+    def test_certified_group_projection_uses_only_current_candidates_and_revokes_packet(self):
+        frame = np.zeros((320, 640, 3), dtype=np.uint8)
+        sample = FrameSample(frame, 12, 4, 42., 15., 15.)
+        moving = False
+        panel = VisionPanel.__new__(VisionPanel)
+        panel._res_lock = Lock()
+        panel._result_is_current = lambda: True
+        panel._nearby_map = panel._result_map = ("other",)
+        panel._group_attack = panel._result_group_attack = True
+        panel._stationary_symmetric_combat_lease = (14.8, 15.30)
+        panel.role_movement_active = lambda: moving
+        panel._nearby_mob = Mock()
+        panel.cfg = {}
+        panel.attack_range_px, panel.attack_box_h = 50, 84
+        dead = (.93, 170, 106, 24, 38)
+        live = (.72, 151, 105, 24, 40)
+        held = (.90, 118, 110, 24, 40)
+        panel.yolo = SimpleNamespace(dying_detections=(dead,), supports_dying_observation=True)
+        diagnostic = RoleEstimateDiagnostic(
+            "certified_stationary_world", lock_age_s=.75, limit_s=1.,
+            stationarity_trace=dict(direction=0, horizontal_moving=False))
+        player = PlayerState(locked=True, predicted=True, prediction_source="world",
+                             extended_world_estimate=True, certified_stationary_world=True,
+                             last_confirmed_bbox=(112, 100, 24, 46), predicted_feet=(126, 146),
+                             minimap_world_sample=(15., 210., 305.), world_prediction_age_s=.75,
+                             world_prediction_limit_s=1., estimate_diagnostic=diagnostic)
+
+        with patch("vision_module.vision_panel.time.monotonic", return_value=15.1):
+            packet = panel._make_group_observation((1, 2, 4, 0), "other", sample, player, (),
+                                                   (player.last_confirmed_bbox, .2), (held,),
+                                                   world_candidates=(live,), recover_world_group=True)
+            self.assertTrue(packet["certified_stationary_world"])
+            self.assertEqual(packet["owner_state"], "world")
+            self.assertEqual(packet["owner_age_s"], .75)
+            self.assertEqual(packet["live_mobs"], (live,))
+            self.assertEqual(packet["dying_mobs"], (dead,))
+            panel._nearby_mob.preview_skeletons.assert_not_called()
+
+            panel.last_state, panel.last_monsters = player, [held]
+            panel.last_frame_ts = panel._last_capture_ts = 42.
+            panel._last_capture_sample, panel._result_group_observation = sample, packet
+            panel._result_timing = {"captured_mono": sample.captured_mono}
+            panel._group_observations = (dict(packet, capture_sequence=11), packet)
+            latest = panel.latest()
+            self.assertIs(latest["player"], player)
+            self.assertEqual(latest["group_observation"], packet)
+            self.assertEqual(latest["group_observations"], (packet,))
+            self.assertEqual(latest["monsters"], [])
+
+            moving = True
+            latest = panel.latest()
+            self.assertIs(latest["player"], player)
+            self.assertIsNone(latest["group_observation"])
+            self.assertEqual(latest["group_observations"], ())
+
     def test_group_world_owner_respects_the_locators_frame_specific_limit(self):
         previous = (112, 100, 24, 46)
         old = PlayerState(locked=True, predicted=True, last_confirmed_bbox=previous,

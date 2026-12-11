@@ -35,14 +35,16 @@ class StationaryDirectionalCombatTests(unittest.TestCase):
         sim.observe(None, offset, span=.40, predicted_player=True, frame_data=frame)
         self.assertTrue(sim.bot._stationary_directional_combat())
         self.assertEqual(sim.keys.attacks, [sim.side])
-        sim.advance(.38)
-        self.assertFalse(sim.bot._stationary_directional_combat())
+        sim.advance(.599)
+        self.assertTrue(sim.bot._stationary_directional_combat())
+        sim.advance(.002)
+        self.assertIsNone(sim.bot._stationary_directional_combat())
 
     def test_position_lease_expiry_starts_at_the_queued_confirmed_attack(self):
         sim, _ = self.confirmed_contact()
         bot = sim.bot
         contact = bot._directional_contact
-        deadline = contact.submitted_at + .75
+        deadline = contact.submitted_at + 1.0
         bot._smart_prev_inrange = False
         bot._smart_inrange_t = 0.
         sim.advance(.60)
@@ -56,7 +58,9 @@ class StationaryDirectionalCombatTests(unittest.TestCase):
         self.assertIs(bot._directional_contact, contact)
         self.assertAlmostEqual(bot._stationary_directional_combat(), deadline)
         self.assertTrue(bot._directional_world_repeat_used)
-        sim.advance(.151)
+        sim.advance(.399)
+        self.assertAlmostEqual(bot._stationary_directional_combat(), deadline)
+        sim.advance(.002)
         self.assertIsNone(bot._stationary_directional_combat())
 
     def test_rejected_tap_does_not_grant_a_position_lease(self):
@@ -73,7 +77,7 @@ class StationaryDirectionalCombatTests(unittest.TestCase):
         self.assertIsNone(bot._stationary_directional_combat())
         sim.observe(sim.side, sim.sign * 42, frame_data=frame)
         self.assertEqual(sim.keys.attacks, [sim.side, sim.side])
-        self.assertAlmostEqual(bot._stationary_directional_combat(), sim.clock.now + .75)
+        self.assertAlmostEqual(bot._stationary_directional_combat(), sim.clock.now + 1.0)
 
     def test_navigation_or_changed_contact_revokes_stationary_lease(self):
         cases = ("moving", "new ack", "turn pending", "released turn", "climb", "jump", "different epoch",

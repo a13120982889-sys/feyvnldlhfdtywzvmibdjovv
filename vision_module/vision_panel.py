@@ -623,6 +623,7 @@ class PlayerState:
     world_prediction_age_s: float | None = None
     extended_world_estimate: bool = False
     directional_stationary_estimate: bool = False
+    certified_stationary_world: bool = False
     estimate_diagnostic: RoleEstimateDiagnostic | None = None
     lost_stationary_owner: tuple[tuple, float] | None = None
     world_prediction_limit_s: float = STATIONARY_WORLD_ESTIMATE_MAX_AGE
@@ -1647,7 +1648,7 @@ class VisionPanel:
             or getattr(diagnostic, "stationary_blocker", "") == "minimap_outlier_pending"
         )
 
-    def _track_nameplate_player(self, frame, detected, now):
+    def _track_nameplate_player(self, frame, detected, now, *, stream_epoch=None):
         if self._maple_role is None:
             self._maple_role = StandaloneRoleTracker(
                 self.standalone_role_assets, StandaloneRoleGeometry(), logger=self._log,
@@ -1665,7 +1666,7 @@ class VisionPanel:
             minimap_box=self.yolo.minimap_box if detected is not None else None,
             stationary_symmetric_combat=stationary_combat,
             stationary_directional_combat=VisionPanel._directional_stationary_lease_active(self, now),
-            confirmed_map_id=self._nearby_map[0],
+            confirmed_map_id=self._nearby_map[0], stream_epoch=stream_epoch,
             movement_active=callable(movement) and bool(movement()),
             **({"direction": self.role_direction()} if callable(getattr(self, "role_direction", None)) else {}),
         )
@@ -1695,6 +1696,7 @@ class VisionPanel:
                 world_prediction_limit_s=getattr(tracked, "world_prediction_limit_s", STATIONARY_WORLD_ESTIMATE_MAX_AGE),
                 extended_world_estimate=getattr(tracked, "extended_world_estimate", False),
                 directional_stationary_estimate=getattr(tracked, "directional_stationary_estimate", False),
+                certified_stationary_world=getattr(tracked, "certified_stationary_world", False),
                 estimate_diagnostic=estimate_diagnostic,
                 lost_stationary_owner=getattr(tracked, "lost_stationary_owner", None),
             )
@@ -1918,7 +1920,8 @@ class VisionPanel:
                                 or sample is not None and source.sample_issue(sample)):
                             continue
                         minimap_box = self.yolo.minimap_box
-                        st = self._track_nameplate_player(f, detected, capture_mono)
+                        st = self._track_nameplate_player(
+                            f, detected, capture_mono, stream_epoch=sample.epoch if sample is not None else None)
                         provisional_role_frame = VisionPanel._is_provisional_role_frame(
                             getattr(st, "estimate_diagnostic", None))
                         if (not provisional_role_frame and group_attack and cw_yolo
@@ -2049,7 +2052,8 @@ class VisionPanel:
                             if preview_scope is not None and (st is None or not st.locked):
                                 group_reference = None
                     elif use_yolo:
-                        st = self._track_nameplate_player(f, None, capture_mono)
+                        st = self._track_nameplate_player(
+                            f, None, capture_mono, stream_epoch=sample.epoch if sample is not None else None)
                         provisional_role_frame = VisionPanel._is_provisional_role_frame(
                             getattr(st, "estimate_diagnostic", None))
                         if self._worker_stop.is_set():
@@ -2119,7 +2123,8 @@ class VisionPanel:
                                 attack_box = (self.attack_range_px, self.attack_box_h) if group_attack else None
                                 mobs = self.monster.detect(f, st, attack_box=attack_box)
                     else:
-                        st = self._track_nameplate_player(f, None, capture_mono)
+                        st = self._track_nameplate_player(
+                            f, None, capture_mono, stream_epoch=sample.epoch if sample is not None else None)
                         provisional_role_frame = VisionPanel._is_provisional_role_frame(
                             getattr(st, "estimate_diagnostic", None))
                         if not cw_yolo:
@@ -2243,6 +2248,7 @@ class VisionPanel:
                                 or sample is not None and source.sample_issue(sample)):
                             continue
                         if (getattr(st, "directional_stationary_estimate", False)
+                                and not getattr(st, "certified_stationary_world", False)
                                 and not VisionPanel._directional_stationary_lease_active(self, capture_mono)):
                             continue
                         self._cap_failed = False
@@ -2336,6 +2342,41 @@ class VisionPanel:
         self._group_observations = history
         self._result_group_observation = observation
 
+    @staticmethod
+    def _certified_world_owner(state, sample, max_frame_age):
+        diagnostic = getattr(state, "estimate_diagnostic", None)
+        trace = getattr(diagnostic, "stationarity_trace", None) or {}
+        if (sample is None or not getattr(state, "certified_stationary_world", False)
+                or not state.locked or not state.predicted or state.prediction_source != "world"
+                or getattr(diagnostic, "reason", "") != "certified_stationary_world"
+                or diagnostic.world_blocker or trace.get("direction") != 0
+                or trace.get("horizontal_moving") is not False):
+            return None
+        world = state.minimap_world_sample
+        age = state.world_prediction_age_s
+        limit = state.world_prediction_limit_s
+        elapsed = time.monotonic() - sample.captured_mono
+        if (world is None or world[0] != sample.captured_mono
+                or not all(math.isfinite(value) for value in world[1:])
+                or age is None or age != diagnostic.lock_age_s or limit != diagnostic.limit_s
+                or not 0 < age <= age + elapsed <= limit <= 1.
+                or not 0 <= elapsed <= max_frame_age):
+            return None
+        feet = state.predicted_feet
+        height, width = sample.frame.shape[:2]
+        if feet is None or not (0 <= feet[0] <= width and 0 <= feet[1] <= height):
+            return None
+        owner = VisionPanel._group_projected_bbox(state.last_confirmed_bbox, feet)
+        return (owner, age) if owner is not None else None
+
+    @staticmethod
+    def _certified_group_lease_active(panel, sample):
+        lease = getattr(panel, "_stationary_symmetric_combat_lease", None)
+        movement = getattr(panel, "role_movement_active", None)
+        return (sample is not None and lease is not None and getattr(panel, "_group_attack", False)
+                and lease[0] <= sample.captured_mono <= time.monotonic() < lease[1]
+                and callable(movement) and movement() is False)
+
     def _directional_observation(self, sample, state, map_id, candidates, *, check_level,
                                  confirmed_mobs=(), confirmed_world=None):
         """同一采集帧内发布人物依据、活怪框与死亡框。"""
@@ -2344,22 +2385,32 @@ class VisionPanel:
         diagnostic = getattr(state, "estimate_diagnostic", None)
         if VisionPanel._is_provisional_role_frame(diagnostic):
             return None
+        certified = getattr(state, "certified_stationary_world", False)
+        if certified and (not state.predicted or state.bbox is not None):
+            return None
         if not state.predicted and state.bbox is not None:
             owner, lock_age, position = state.bbox, 0., "confirmed"
             candidates = confirmed_mobs or ()
         else:
             position = state.prediction_source
-            if diagnostic is None or position not in ("world", "held") or state.extended_world_estimate:
+            if diagnostic is None or position not in ("world", "held") or (state.extended_world_estimate and not certified):
                 return None
             lock_age = diagnostic.lock_age_s
             trace = diagnostic.stationarity_trace or {}
             feet = state.predicted_feet
             reference_feet = trace.get("confirmed_feet")
-            if (lock_age is None or not 0 < lock_age <= .20 or trace.get("direction") != 0
-                    or trace.get("horizontal_moving") is not False or not reference_feet or not feet
-                    or abs(feet[1] - reference_feet[1]) > 14):
+            if (trace.get("direction") != 0 or trace.get("horizontal_moving") is not False
+                    or not reference_feet or not feet or abs(feet[1] - reference_feet[1]) > 14):
                 return None
-            if position == "world":
+            if certified:
+                certified_owner = VisionPanel._certified_world_owner(state, sample, .20)
+                if (certified_owner is None
+                        or not VisionPanel._directional_stationary_lease_active(self, sample.captured_mono)):
+                    return None
+                owner, lock_age = certified_owner
+            elif lock_age is None or not 0 < lock_age <= .20:
+                return None
+            elif position == "world":
                 anchor_age, shift = diagnostic.anchor_age_s, diagnostic.projection_delta_px
                 if (diagnostic.reason != "world_prediction" or diagnostic.world_blocker
                         or anchor_age is None or not 0 <= anchor_age <= .20 or shift is None or not 0 <= shift <= 24):
@@ -2375,7 +2426,8 @@ class VisionPanel:
                         or not abs(current_world[2] - confirmed_world[2]) <= 6
                         or tuple(feet) != tuple(reference_feet)):
                     return None
-            owner = self._group_projected_bbox(state.last_confirmed_bbox, feet)
+            if not certified:
+                owner = self._group_projected_bbox(state.last_confirmed_bbox, feet)
             if owner is None:
                 return None
             if check_level:
@@ -2393,6 +2445,7 @@ class VisionPanel:
             "owner_bbox": tuple(owner), "owner_age_s": lock_age, "position_source": position,
             "live_mobs": tuple(candidates),
             "dying_mobs": tuple(self.yolo.dying_detections), "dying_supported": True,
+            **({"certified_stationary_world": True, "owner_limit_s": state.world_prediction_limit_s} if certified else {}),
         }
 
     @staticmethod
@@ -2403,6 +2456,7 @@ class VisionPanel:
         limit = getattr(state, "world_prediction_limit_s", STATIONARY_WORLD_ESTIMATE_MAX_AGE)
         if (age is None or not 0 < age <= limit or feet is None or previous is None
                 or not state.locked or not state.predicted or state.prediction_source != "world"
+                or getattr(state, "certified_stationary_world", False)
                 or VisionPanel._is_provisional_role_frame(getattr(state, "estimate_diagnostic", None))):
             return None
         box = VisionPanel._group_projected_bbox(previous, feet)
@@ -2484,7 +2538,14 @@ class VisionPanel:
             player_status = "confirmed"
         else:
             player_status = "lost"
-        world_owner = VisionPanel._group_world_owner(state)
+        certified = getattr(state, "certified_stationary_world", False)
+        if certified:
+            world_owner = VisionPanel._certified_world_owner(state, sample, .25)
+            if (world_owner is None or not VisionPanel._certified_group_lease_active(self, sample)
+                    or not getattr(self.yolo, "supports_dying_observation", False)):
+                return None
+        else:
+            world_owner = VisionPanel._group_world_owner(state)
         lost_owner = getattr(state, "lost_stationary_owner", None) if player_status == "lost" else None
         if player_status == "confirmed":
             owner_state, owner_age = "confirmed", 0.0
@@ -2604,6 +2665,7 @@ class VisionPanel:
             "owner_state": owner_state, "owner_bbox": tuple(owner_box) if owner_box is not None else None,
             "owner_age_s": owner_age, "live_mobs": tuple(live), "live_count": len(live),
             "dying_mobs": dying, "dying_supported": dying_supported,
+            **({"certified_stationary_world": True} if certified else {}),
             "continuity_count": len(confirmed_hints),
             "continuity_ts": confirmed_reference[0]["capture_ts"] if confirmed_hints else None,
         }
@@ -2904,15 +2966,26 @@ class VisionPanel:
                         or player.lost_stationary_owner is not None):
                     player = replace(player, minimap_world_sample=None, world_prediction_age_s=None,
                                      lost_stationary_owner=None)
-            minimap_world_sample = getattr(player, "minimap_world_sample", None)
-            if (getattr(player, "directional_stationary_estimate", False)
+            certified = getattr(player, "certified_stationary_world", False)
+            if certified:
+                sample = getattr(self, "_last_capture_sample", None)
+                if VisionPanel._certified_world_owner(player, sample, .25) is None:
+                    player = None
+                    role_result = "certified_stationary_world_expired"
+                if (player is None or not VisionPanel._certified_group_lease_active(self, sample)):
+                    observation = None
+                if (player is None
+                        or VisionPanel._certified_world_owner(player, sample, .20) is None
+                        or not VisionPanel._directional_stationary_lease_active(self, sample.captured_mono)):
+                    directional = None
+            if (not certified and getattr(player, "directional_stationary_estimate", False)
                     and not VisionPanel._directional_stationary_lease_active(
                         self, (timing or {}).get("captured_mono", 0.))):
                 player = None
                 role_result = "directional_stationary_lease_revoked"
             lease = getattr(self, "_stationary_symmetric_combat_lease", None)
             active_since = lease[0] if lease is not None and time.monotonic() < lease[1] else float("inf")
-            if (getattr(player, "world_prediction_age_s", None) is not None
+            if (not certified and getattr(player, "world_prediction_age_s", None) is not None
                     and (timing or {}).get("captured_mono", 0.) < active_since):
                 if getattr(player, "extended_world_estimate", False):
                     role_result = "stationary_lease_revoked"
@@ -2928,20 +3001,21 @@ class VisionPanel:
             if (observation is not None and observation.get("owner_state") in stationary_owner_states
                     and observation["captured_mono"] < active_since):
                 observation = None
-            observations = tuple(row for row in observations if row.get("owner_state") not in stationary_owner_states
+            observations = tuple(row for row in observations if (row.get("owner_state") not in stationary_owner_states
                                  or row["captured_mono"] >= active_since)
+                                 and (not row.get("certified_stationary_world") or row is observation))
             return {"player": player,
                     "role_estimate_diagnostic": estimate_diagnostic, "role_estimate_result": role_result,
                     "provisional_role_frame": provisional_role_frame,
-                    "monsters": list(self.last_monsters) if current and not provisional_role_frame else [],
+                    "monsters": list(self.last_monsters) if current and not provisional_role_frame and not certified else [],
                     "frame_ts": self.last_frame_ts, "capture_ts": self._last_capture_ts,
                     "map_id": map_context[0] if map_context else None,
-                    "minimap_world_sample": minimap_world_sample,
+                    "minimap_world_sample": getattr(player, "minimap_world_sample", None),
                     "timing": dict(timing) if timing is not None else None,
-                    "group_review_pending": current and not provisional_role_frame
+                    "group_review_pending": current and not provisional_role_frame and not certified
                     and getattr(self, "_result_group_review_pending", False),
                     "group_hold_mobs": getattr(self, "_result_group_hold_mobs", ())
-                    if current and not provisional_role_frame else (),
+                    if current and not provisional_role_frame and not certified else (),
                     "group_observation_required": getattr(self, "_result_group_observation_required", False),
                     "group_observation": dict(observation) if observation is not None else None,
                     "group_observations": tuple(map(dict, observations)),
