@@ -78,17 +78,21 @@ class WaitWhenNoMobTests(unittest.TestCase):
 
     def test_unknown_or_stale_is_not_a_confirmed_empty_frame(self):
         self.bot.wait_when_no_mob = True
-        self.assertEqual(self.tick(current=False), "nav_horiz")
-        self.assertEqual(self.tick(stale_age=.26), "nav_horiz")
-        self.assertEqual(self.tick(provisional=True), "nav_horiz")
-        self.assertEqual(self.tick(packet="directional", wrong_sequence=True), "nav_horiz")
+        self.assertEqual(self.tick(current=False), "patrol_wait_combat")
+        self.assertEqual(self.tick(stale_age=.26), "patrol_wait_combat")
+        self.assertEqual(self.tick(provisional=True), "patrol_wait_combat")
+        self.assertEqual(self.tick(packet="directional", wrong_sequence=True), "patrol_wait_combat")
+        self.assertFalse(self.keys.held)
         self.assertEqual(self.tick(packet="directional", current=False), "wait_no_mob")
-        self.assertEqual(self.tick(packet="directional", current=False, seen=300), "wait_no_mob")
+        # 115 + 500/16 is outside the lane, 115 + 300/16 is inside.
+        self.assertEqual(self.tick(packet="directional", current=False, seen=500), "wait_no_mob")
+        self.assertEqual(self.tick(packet="directional", current=False, seen=300), "smart_chase")
+        self.assertFalse(self.keys.attacks)
 
     def test_group_wait_uses_its_current_packet_and_respects_detected_live_target(self):
         self.bot.wait_when_no_mob = True
         self.bot.set_attack_pattern("group", .1, .2)
-        self.assertEqual(self.tick(current=False, packet="group", wrong_sequence=True), "nav_horiz")
+        self.assertEqual(self.tick(current=False, packet="group", wrong_sequence=True), "patrol_wait_combat")
         self.assertEqual(self.tick(current=False, packet="group"), "wait_no_mob")
         self.assertNotEqual(self.tick(current=False, packet="group", seen=50), "wait_no_mob")
 

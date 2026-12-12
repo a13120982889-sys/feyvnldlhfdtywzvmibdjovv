@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-JuVon-Maple-Auto v3.9.2
+JuVon-Maple-Auto v3.9.3
 
 """
 
@@ -5201,7 +5201,6 @@ class AutoBot:
         ("VERT_ALIGN_TIMEOUT",    None, True),
         ("CLIMB_VERIFY_TIMEOUT",  None, True),
         ("SMART_GIVEUP_SEC",      None, False),  # 用户可配，基准取当前实例值（配置值）
-        ("SMART_CHASE_MAX_SEC",   None, False),
         ("SMART_KEEP_SEC",        None, False),
     )
 
@@ -5404,6 +5403,7 @@ class AutoBot:
         self._patrol_return_side = None
         self._patrol_return_goal = None
         self._patrol_role_recheck_until = None
+        self._reset_patrol_motion()
         self._subway_recovery_terrain = None
         self._subway_recovery_deadline = None
         self._route_recovery_terrain = None
@@ -5459,6 +5459,8 @@ class AutoBot:
         self.attack_box_h = 78
         self.attack_box_y_custom = False
         self._vision = None              # 最近一帧视觉结果（App 每 tick 注入）
+        self._close_attack = None
+        self._close_hold_deadline = None
         self._smart_active = False       # 智能打怪进行中
         self._smart_target_x = None      # 当前锁定怪物的中心X
         self._smart_missed = 0           # 连续未检测到目标的帧数
@@ -5518,10 +5520,7 @@ class AutoBot:
         self.SMART_CLEAR_MIN = 0.4
         self.SMART_CLEAR_MAX = 0.7
         self._smart_clear_sec = 0.7          # 本场战斗抽到的确认时长
-        # ★ 用户要求：正在打的怪走出红框但绿框还在 -> **追上去**，不再站着干等。
-        self.SMART_CHASE_FACTOR = 2.2        # 追怪距离上限 = 红框半宽 × 这个倍数
-        self.SMART_CHASE_MAX_SEC = 2.5       # 追这么久还没进框就放弃
-        self._smart_chase_t = 0.0
+        self.SMART_CHASE_MAX_SEC = 2.5
         # 站桩模式例外：站桩的定义就是不离开点位，所以只站住等一会儿（这个秒数）
         self.SMART_KEEP_SEC = 1.0
         # 每场战斗"怪清空了/目标消失"的退出提示：属于正常运作，默认不打。
@@ -5618,6 +5617,7 @@ class AutoBot:
         self._patrol_return_side = None
         self._patrol_return_goal = None
         self._patrol_role_recheck_until = None
+        self._reset_patrol_motion()
         self.thresh = self.ARRIVE_X_THRESHOLD
         # ★ 下跳"已对齐"判据必须和 _state_jump_down 的到点容差(ARRIVE_X_THRESHOLD)一致：
         #   原来这里写死 5，而 _state_jump_down 用 4 -> |dx| 正好 =5 时"以为没对齐、
@@ -6642,9 +6642,12 @@ class AutoBot:
         return best
 
     def _smart_exit(self, reason, *, turn_reason="combat_exit"):
-        """退出智能打怪：松开所有键，交回巡航。"""
+        """只在正常退出且下一段仍同向时保留已按住的巡航键。"""
         try:
-            self.kc.release_all()
+            if turn_reason == "combat_exit" and self._continuing_patrol(self._patrol_point):
+                self.kc.clear_delayed()
+            else:
+                self.kc.release_all()
         except Exception:
             pass
         self._smart_active = False
@@ -6656,7 +6659,6 @@ class AutoBot:
         self._smart_seen_t = 0.0
         self._smart_miss_frame_ts = 0.0
         self._smart_inrange_t = 0.0
-        self._smart_chase_t = 0.0
         self._smart_keep_logged = False
         # ★ 退出战斗时把防卡死基准清掉，让计时从"打完这一刻"重新开始。
         #   否则打怪期间人没走动，一恢复巡航就会被判成"3 秒没动"而触发防卡死乱跳。
@@ -6809,6 +6811,7 @@ class AutoBot:
         return inside
 
     def _smart_reset_lock(self):
+        self._close_attack = self._close_hold_deadline = None
         self._smart_lock = None
         self._directional_contact = None
         self._normal_turn_recheck = None
@@ -6825,7 +6828,6 @@ class AutoBot:
         self._smart_attack_acc = 0.0
         self._smart_seen_t = 0.0
         self._smart_inrange_t = 0.0
-        self._smart_chase_t = 0.0
         self._smart_keep_logged = False
 
     def _smart_real_face(self, player):
@@ -8048,6 +8050,25 @@ class AutoBot:
         x, y, width, height = target[1:5]
         target_x, target_y = x + width * .5, y + height * .5
         self._monster_attack = now, target_x
+        self._close_attack = self._close_hold_deadline = None
+        # Arm only a submitted, measured melee target. A fallback or prediction cannot arm it.
+        if (not self.stand_mode and self.attack_pattern in ("normal", "group")
+                and not single_tap and evidence not in ("empty_flash", "single_bridge")
+                and live_count > 0 and not self._is_pred(target)
+                and self._combat_player_status(player) == "confirmed"):
+            vision = self._vision or {}
+            timing = vision.get("timing") or {}
+            captured = timing.get("captured_mono")
+            owner = player.bbox
+            left, top, right, bottom = attack_box_bounds(owner, self.attack_range_px, self.attack_box_h)
+            if (captured is not None and 0 <= now - captured <= .25 and vision.get("map_id")
+                    and timing.get("capture_epoch") is not None and self._same_layer(owner, target)
+                    and left <= target_x <= right and top <= target_y <= bottom
+                    and abs(target_x - owner[0] - owner[2] / 2) <= max(80, (width + owner[2]) * .75)):
+                scope = (vision["map_id"], timing["capture_epoch"], self.attack_pattern == "group",
+                         getattr(player, "role_identity", None))
+                self._close_attack = self._CloseAttack(now, captured, scope, tuple(target[1:5]), target[0],
+                                                       submitted > 1 or bool(extra))
         if (self.attack_pattern == "normal" and submitted and not directional_followup
                 and self._combat_player_status(player) == "confirmed"):
             vision = self._vision or {}
@@ -8406,16 +8427,271 @@ class AutoBot:
         hold_until = self._smart_hold_until if max(self._smart_hold_range()) > 0 else 0.
         return max(hold_until, last_seen + clear_seconds if last_seen > 0 else 0.)
 
-    def _smart_attack_tick(self, *, patrol_observation=None):
-        """智能打怪：同层看见怪就追上去打（像真人一样）。
+    @dataclass(frozen=True)
+    class _PatrolChase:
+        scope: tuple
+        side: str
+        target_x: float
+        started_at: float
+        seen_at: float
 
-        规则：
-          · 只认"本帧真检出"的活怪（轨迹补出来的框不喂技能，否则会空打）
-          · **优先打角色当前朝向那一侧的怪**；这一侧清空了，再转身去追身后的
-          · 怪在红框外 -> 朝它走过去；进了红框 -> 站住放技能
-          · 怪在身后（朝向不对）-> 轻点方向键转身，不按住（按住会走过头）
-          · 视野内没有活怪 -> 交回巡航，无航点时原地等待
-          · 红框里打了太久还不死 -> 判为打不死的假目标，放弃并拉黑（可开关）
+    PATROL_MOTION_GRACE = .12
+    CHASE_EDGE_MARGIN = 2.
+
+    def _reset_patrol_motion(self):
+        self._patrol_point = None
+        self._patrol_hold_until = 0.
+        self._smart_chase = None
+        self._chase_retry_at = 0.
+        self._seek_last_seen = None
+        self._lane_empty_stamp = None
+
+    def _continuing_patrol(self, point):
+        """Only a held walking key may cross a waypoint or combat handoff."""
+        if self._coordinate_wait_enabled():
+            return False
+        side = self._move_dir
+        if (not point or not self.tgt or side not in ("left", "right")
+                or not .70 <= self._dot_confidence <= 1. or not 0 <= time.monotonic() - self._dot_sample_at <= .25
+                or self._patrol_return_goal is not None or self._smart_turn_request is not None
+                or self._smart_released_turn is not None or not self._patrol_can_handoff(time.monotonic())
+                or set(self.kc.get_pressed()) != {side}):
+            return False
+        x, y = point
+        if x is None or y is None or self._layer_of(y) != self._layer_of(self.tgt[1]):
+            return False
+        ahead = (self.tgt[0] - x) * (1 if side == "right" else -1)
+        return ahead > self.ARRIVE_X_THRESHOLD
+
+    def _can_coast(self, now, point):
+        """Never start movement on uncertain evidence or coast through a waypoint."""
+        if (not point or not .70 <= self._dot_confidence <= 1.
+                or not 0 <= now - self._dot_sample_at <= .25):
+            return False
+        x, y = point
+        bounds = self._patrol_lane_bounds(y)
+        if not bounds or not bounds[1] + self.CHASE_EDGE_MARGIN < x < bounds[2] - self.CHASE_EDGE_MARGIN:
+            return False
+        lock = self._smart_chase
+        if lock is not None:
+            vision = self._vision or {}
+            timing = vision.get("timing") or {}
+            captured = timing.get("captured_mono", now)
+            return (now - lock.seen_at <= self.PATROL_MOTION_GRACE
+                    and now - lock.started_at < self.SMART_CHASE_MAX_SEC
+                    and captured is not None and 0 <= now - captured <= .25
+                    and (vision.get("map_id"), timing.get("capture_epoch"), bounds) == lock.scope[:3]
+                    and set(self.kc.get_pressed()) == {lock.side})
+        return self._continuing_patrol(point)
+
+    def _patrol_projection(self, now, vision):
+        point = self._patrol_point
+        if (not point or not self._patrol_can_handoff(now) or self._patrol_return_goal is not None
+                or self._patrol_bounds_probe is not None or not .70 <= self._dot_confidence <= 1.
+                or not 0 <= now - self._dot_sample_at <= .25):
+            return None
+        x, y = point
+        bounds = self._patrol_lane_bounds(y)
+        if not bounds or not bounds[1] <= x <= bounds[2]:
+            return None
+        timing = vision.get("timing") or {}
+        captured = timing.get("captured_mono")
+        if captured is not None and (not 0 <= now - captured <= .25 or abs(captured - self._dot_sample_at) > .16):
+            return None
+        map_id = (self.map_cfg or {}).get("cw_map_id")
+        if map_id and map_id != vision.get("map_id"):
+            return None
+        terrain = self._route_recovery_terrain or self._subway_recovery_terrain or {}
+        mag = (terrain.get("minimap") or {}).get("mag", 4)
+        height = vision.get("frame_height", 768)
+        if (not isinstance(mag, (int, float)) or not 0 <= mag <= 6
+                or not isinstance(height, (int, float)) or not 0 < height < math.inf):
+            return None
+        return vision.get("map_id"), timing.get("capture_epoch"), bounds, (2 ** mag) * height / 768.
+
+    def _pause_for_lane_target(self):
+        """Keep the waypoint idle. Never start a turn or a cast here."""
+        if self._smart_turn_request is None:
+            self.kc.release("left")
+            self.kc.release("right")
+            self._move_dir = None
+        return {"event": "patrol_wait_combat"}
+
+    def _coordinate_wait_enabled(self):
+        return getattr(self, "wait_when_no_mob", False) and self.can_start_without_waypoints()
+
+    @dataclass(frozen=True)
+    class _LaneScan:
+        observation: tuple
+        choices: tuple
+        blocked: bool
+        scope: tuple
+        has_rows: bool
+        dying: bool
+
+    def _scan_patrol_lane(self, now, player):
+        """One verified snapshot for both skill selection and approach. None is not empty."""
+        vision = self._vision or {}
+        scope = self._patrol_projection(now, vision)
+        if not scope:
+            return None
+        if self._seek_last_seen and self._seek_last_seen[0] != scope:
+            self._seek_last_seen = self._lane_empty_stamp = None
+            self._chase_retry_at = 0.
+        if vision.get("provisional_role_frame") or self._combat_player_status(player) != "confirmed":
+            return None
+        observation = self._patrol_attack_evidence(now, player, "confirmed", include_empty=True)
+        if observation is None:
+            return None
+        packet, inside = observation
+        rows = packet.get("patrol_mobs", packet["live_mobs"]) if packet is not None else self._vision_monsters()
+        dying = packet.get("dying_mobs", ()) if packet is not None else ()
+        owner = player.bbox
+        pcx = owner[0] + owner[2] * .5
+        _, top, _, bottom = attack_box_bounds(owner, self.attack_range_px, self.attack_box_h)
+        x, y = self._patrol_point
+        _, _, bounds, step = scope
+        inside = tuple(m for m in inside
+                       if abs(m[1] + m[3] * .5 - pcx) <= self.attack_range_px
+                       and bounds[1] <= x + (m[1] + m[3] * .5 - pcx) / step <= bounds[2])
+        choices = []
+        blocked = False
+        for mob in self._same_layer_mobs(owner, rows=rows):
+            if (mob[3] <= 0 or mob[4] <= 0 or not self._group_live_target(mob, dying)
+                    or not self._box_y_ok(mob, owner)):
+                continue
+            if self.attack_pattern == "group" and not top <= mob[2] + mob[4] * .5 <= bottom:
+                continue
+            dx = mob[1] + mob[3] * .5 - pcx
+            target_x = x + dx / step
+            if abs(dx) <= self.attack_range_px or not bounds[1] <= target_x <= bounds[2]:
+                continue
+            side = "right" if dx > 0 else "left"
+            if (bounds[2] - x if dx > 0 else x - bounds[1]) <= self.CHASE_EDGE_MARGIN:
+                blocked = True
+                continue
+            choices.append((abs(dx), side, target_x))
+        if inside or choices or blocked:
+            self._seek_last_seen = scope, now
+            self._lane_empty_stamp = None
+        if packet is not None:
+            packet = {**packet, "live_mobs": inside, "live_count": len(inside)}
+        return self._LaneScan((packet, inside), tuple(choices), blocked, scope, bool(rows), bool(dying))
+
+    def _try_patrol_chase(self, now, scan):
+        if scan is None:
+            # A stale frame cannot clear an ongoing engagement or start a new chase.
+            if self._seek_last_seen and self._patrol_return_goal is None and not self._patrol_bounds_probe:
+                point = self._patrol_point
+                lane = self._seek_last_seen[0][2]
+                if not point or (self._patrol_lane_bounds(point[1]) == lane and lane[1] <= point[0] <= lane[2]):
+                    return self._pause_for_lane_target()
+            return None
+        choices, scope, dying = scan.choices, scan.scope, scan.dying
+        if scan.observation[1] or (scan.blocked and not choices):
+            return self._pause_for_lane_target()
+        lock = self._smart_chase
+        x = self._patrol_point[0]
+        if not choices:
+            if (lock and not dying and not scan.has_rows and self._can_coast(now, self._patrol_point)
+                    and (lock.target_x - x) * (1 if lock.side == "right" else -1) > 0):
+                return {"event": "smart_chase"}
+            if self._seek_last_seen:
+                stamp = self._vision.get("capture_ts", self._vision.get("frame_ts", 0.))
+                if self._lane_empty_stamp is None:
+                    self._lane_empty_stamp = stamp
+                if stamp <= self._lane_empty_stamp or now - self._seek_last_seen[1] < .14:
+                    return self._pause_for_lane_target()
+            self._seek_last_seen = self._lane_empty_stamp = None
+            self._chase_retry_at = 0.
+            return None
+
+        if lock and (scope != lock.scope or now - lock.started_at >= self.SMART_CHASE_MAX_SEC):
+            self._chase_retry_at = now + 1.
+        if (self._smart_active or self._smart_turn_request is not None or self._smart_released_turn is not None
+                or self._smart_role_wait_deadline is not None
+                or now < max(self._chase_retry_at, self._buff_cast_until, self._route_recovery_next_at,
+                             self._directional_edge_until, self._normal_turn_attack_until,
+                             self._smart_burst_until, getattr(self, "_smart_burst_tap_end", 0.))):
+            return self._pause_for_lane_target()
+
+        # Prefer the previous monster, then retarget within the lane without a waypoint step.
+        nearby = [(abs(tx - lock.target_x), dist, side, tx) for dist, side, tx in choices
+                  if lock and side == lock.side and abs(tx - lock.target_x) <= 5.]
+        if nearby:
+            _, _, side, target_x = min(nearby)
+        else:
+            if (lock and not dying and self._can_coast(now, self._patrol_point)
+                    and all(side != lock.side for _, side, _ in choices)):
+                return {"event": "smart_chase"}
+            _, side, target_x = min(choices)
+        if lock is None:
+            self.kc.clear_delayed()
+        started_at = lock.started_at if lock and side == lock.side else now
+        self._smart_chase = self._PatrolChase(scope, side, target_x, started_at, now)
+        self._human_hold_dir(side, now)
+        return {"event": "smart_chase", "side": side, "target_x": target_x}
+
+    def _end_patrol_chase(self, *, resume=False):
+        if self._smart_chase is None:
+            return
+        side = self._smart_chase.side
+        self._smart_chase = None
+        if not (resume and self._continuing_patrol(self._patrol_point)):
+            self.kc.release(side)
+            if self._move_dir == side:
+                self._move_dir = None
+
+    @dataclass(frozen=True)
+    class _CloseAttack:
+        submitted: float
+        captured: float
+        scope: tuple
+        box: tuple
+        score: float
+        queued: bool
+
+    def _close_target_pause(self, now, player, vision):
+        """Only suppress input. Fresh detections still go through all normal attack checks."""
+        attack = self._close_attack
+        if attack is None or not self._smart_active:
+            return None
+        contact = vision.get("close_contact")
+        timing = vision.get("timing") or {}
+        stamp = timing.get("captured_mono")
+        valid = (contact and contact["submitted"] == attack.submitted
+                 and stamp is not None and stamp == contact["stamp"] and 0 <= now - stamp <= .25
+                 and attack.scope == (vision.get("map_id"), timing.get("capture_epoch"),
+                                      self.attack_pattern == "group", getattr(player, "role_identity", None))
+                 and not vision.get("provisional_role_frame")
+                 and self._combat_player_status(player) == "confirmed")
+        if not valid and self._close_hold_deadline is None:
+            return None
+        if valid and contact["status"] == "visible":
+            self._close_hold_deadline = None
+            return None
+        if self._close_hold_deadline is None:
+            # release_all does not clear committed attack taps. Cancel them explicitly.
+            self.kc.clear_burst()
+            if attack.queued:
+                self._smart_burst_tap_end = min(self._smart_burst_tap_end, attack.submitted + .20)
+                cooldown = self._smart_burst_tap_end + self.ATK_BURST_GAP_MAX
+                self._smart_burst_until = min(self._smart_burst_until, cooldown)
+                self._smart_tap_t = min(self._smart_tap_t, cooldown)
+            self._close_hold_deadline = contact["deadline"]
+        if (not valid or contact["status"] == "held") and now < self._close_hold_deadline:
+            self.kc.release("left")
+            self.kc.release("right")
+            self._combat_review_wait_hint = "close_target_occluded", 0
+            return "smart_hold"
+        self._smart_hold_until = self._smart_burst_tap_end = 0.
+        self._smart_exit(None, turn_reason="close_target_clear")
+        # Give the next confirmed target a clean turn without a patrol step in between.
+        return "smart_hold" if valid and contact["status"] == "changed" else "cleared"
+
+    def _smart_attack_tick(self, *, patrol_observation=None, lane_approach=False):
+        """框内接战优先。水平巡逻时才追区间内最近的同层活怪，锁定后不随每帧距离排名换向。
+        追击只负责移动，攻击仍走原有的确认、转身、出招和假目标判定。
         """
         # ★★★ 站桩模式：智能打怪的**追怪/后撤/贴边挪步**一律不跑（用户验收标准）。
         #   为什么做成"整个函数直接返回"而不是继续靠下面零散的 `if not stand_mode`：
@@ -8460,10 +8736,13 @@ class AutoBot:
         #     · 也不跑"怪没了/交回巡航"，巡航就不会转身走掉。
         #   剩下的几下已经提交给写线程（kc.commit_taps），一定会打出去。
         now = time.monotonic()
-        burst_active = now < self._smart_burst_until or self.kc.board_jump_active()
         player = self._vision_player()
         vision = self._vision or {}
         wall_now = time.time()
+        close = self._close_target_pause(now, player, vision)
+        if close is not None:
+            return {"event": close} if close == "smart_hold" else None
+        burst_active = now < self._smart_burst_until or self.kc.board_jump_active()
         role_confirmed = self._combat_player_status(player) == "confirmed"
         role_wait_deadline = self._smart_role_wait_deadline
         if role_wait_deadline is not None and role_confirmed:
@@ -8493,12 +8772,13 @@ class AutoBot:
                              and not getattr(self, "group_attack_requires_facing", True))
         group_min_targets = self._symmetric_group_min_targets(vision) if symmetric_enabled else 2
         group_packet = None
-        return_combat = patrol_observation is not None and self._patrol_return_goal is not None
+        # A scoped packet must not be widened by a historical or edge fallback.
+        scoped_combat = patrol_observation is not None
         if symmetric_enabled and not role_wait_expired:
-            patrol_packet = patrol_observation[0] if return_combat else None
+            patrol_packet = patrol_observation[0] if scoped_combat else None
             group_packet = self._observe_symmetric_targets(
                 player, vision, wall_now, group_min_targets, patrol_packet=patrol_packet)
-            continuation = (None if return_combat else
+            continuation = (None if scoped_combat else
                             self._symmetric_continuation(player, group_packet, wall_now, group_min_targets))
             if continuation is not None and not burst_active:
                 targets, live_count, fresh_vote, evidence = continuation
@@ -8549,7 +8829,7 @@ class AutoBot:
                     released, now, self.kc.last_direction_press(), self.kc.get_pressed())
                 if rejection is not None:
                     self._discard_smart_released_turn(rejection)
-            if self._patrol_return_goal is None and self._try_directional_world_repeat(now, wall_now, player, vision):
+            if not scoped_combat and self._patrol_return_goal is None and self._try_directional_world_repeat(now, wall_now, player, vision):
                 return {"event": "smart_attack"}
             self._pause_smart_turn(now, reason="role_unconfirmed")
             self._combat_review_wait_hint = "role_unconfirmed", None
@@ -8642,14 +8922,23 @@ class AutoBot:
             self.kc.clear_jump_attack()
             self._smart_burst_until = self._smart_tap_t = 0.0
 
-        if (not eligible and not return_combat and self.attack_pattern == "normal"
+        if (not eligible and not scoped_combat and self.attack_pattern == "normal"
                 and self._try_directional_edge(now, wall_now, player, vision, attack_range)):
             return {"event": "smart_attack"}
-        if not eligible and (not alive or self._smart_active):
-            if self._smart_active:
-                blocker = "target_stale_frame" if not 0 <= age <= .25 else "target_outside_box"
-                self._log_directional_wait(blocker, now, player, 0, detail=f" nearby_count={len(alive)}")
-            if self._smart_active and not 0 <= age <= .25:
+        if not eligible and not self._smart_active:
+            return None
+        # A fresh reachable monster beyond RANGE is positive evidence, not an empty frame.
+        # Hand it to the chase in this tick, after close-contact and committed input guards.
+        if (not eligible and lane_approach and scoped_combat and role_confirmed and 0 <= age <= .25
+                and now >= max(self._smart_symmetric_turn_until, self._normal_turn_attack_until,
+                               getattr(self, "_smart_burst_tap_end", 0.), self._directional_edge_until,
+                               self._buff_cast_until, self._route_recovery_next_at, self._chase_retry_at)):
+            self._smart_exit(None, turn_reason="lane_approach")
+            return None
+        if not eligible:
+            blocker = "target_stale_frame" if not 0 <= age <= .25 else "target_outside_box"
+            self._log_directional_wait(blocker, now, player, 0, detail=f" nearby_count={len(alive)}")
+            if not 0 <= age <= .25:
                 self._pause_smart_turn(now, reason="target_stale_frame")
                 self._combat_review_wait_hint = "target_stale_frame", 0
                 return {"event": "smart_hold"}
@@ -8675,8 +8964,6 @@ class AutoBot:
                     return {"event": "smart_turn"}
                 else:
                     self._smart_reset_turn(reason="target_outside_box")
-            if not self._smart_active:
-                return None
             # ★ 攻击后的确认期：刚刚打过、模型这帧没框住很正常（攻击动画/特效遮挡）。
             #   这段时间【站住不动、保持朝向】，绝不交回巡航 —— 否则巡航会转身走向航点，
             #   下一帧模型又框住就再转回来，表现出来就是"打一下就回头"来回翻。
@@ -8687,8 +8974,9 @@ class AutoBot:
             #   于是人就回头了。现在再加一条硬条件：**距最后一次看见同层怪
             #   必须超过 SMART_CLEAR_SEC**。两条都满足才算"怪真的没了"。
             if now < self._smart_clear_hold_until():
-                self.kc.release("left")
-                self.kc.release("right")
+                if not self._continuing_patrol(self._patrol_point):
+                    self.kc.release("left")
+                    self.kc.release("right")
                 self._smart_missed = 0          # 确认期内不计"清空"
                 self._smart_miss_frame_ts = max(self._smart_miss_frame_ts, stamp)
                 # （这里以前会打一条"站住等它（不回头）"的日志 —— 属于正常运作，
@@ -8699,13 +8987,15 @@ class AutoBot:
                 self._smart_miss_frame_ts = stamp
                 self._smart_missed += 1
             if self._smart_missed < self.SMART_CLEAR_FRAMES:
-                self.kc.release("left")
-                self.kc.release("right")
+                if not self._continuing_patrol(self._patrol_point):
+                    self.kc.release("left")
+                    self.kc.release("right")
                 return {"event": "smart_hold"}
             reason = "目标离开攻击范围" if alive else ("视野内同层怪物已清空" if same else "目标消失")
             self._smart_exit(reason)
             return None
 
+        self._end_patrol_chase()
         self._smart_missed = 0
 
         pw0 = float(pbox[2]); ph0 = float(pbox[3])
@@ -8732,10 +9022,15 @@ class AutoBot:
         group_key = (self.group_attack_key
                      if group_mode and (len(eligible) >= group_min_targets or group_debounced) else "")
         symmetric_group = bool(group_key) and not getattr(self, "group_attack_requires_facing", True)
-        target_pool = eligible or alive
+        target_pool = eligible
+        projection = self._patrol_projection(now, vision) if len(eligible) > 1 else None
+        if projection is not None:
+            _, _, bounds, step = projection
+            lane_x = self._patrol_point[0]
+            target_pool = [m for m in eligible if bounds[1] <= lane_x + (_cx(m) - pcx) / step <= bounds[2]] or eligible
         if group_mode and not group_key and facing in ("left", "right"):
             sign = 1 if facing == "right" else -1
-            same_side = [mob for mob in eligible if (_cx(mob) - direction_center) * sign >= 0]
+            same_side = [mob for mob in target_pool if (_cx(mob) - direction_center) * sign >= 0]
             if same_side:
                 target_pool = same_side
         def _target_rank(mob):
@@ -8745,10 +9040,18 @@ class AutoBot:
         pending_normal_turn = (self.attack_pattern == "normal"
                                and (self._smart_turn_request is not None or self._smart_released_turn is not None))
         turn_side = self._smart_turn_side
+        lane_normal = scoped_combat and self._patrol_return_goal is None and self.attack_pattern == "normal"
+        if lane_normal and not pending_normal_turn and self._smart_active and 0 <= age <= .25:
+            # Prefer a live target on the side we just attacked even if distance ranks swap.
+            side = self._smart_attack_face
+            if side in ("left", "right"):
+                sign = 1 if side == "right" else -1
+                target = min((m for m in target_pool if (_cx(m) - direction_center) * sign > 0),
+                             key=_target_rank, default=target)
         if pending_normal_turn and turn_side in ("left", "right") and 0 <= age <= .25:
             sign = 1 if turn_side == "right" else -1
             if (_cx(target) - direction_center) * sign < 0:
-                retained = min((mob for mob in eligible if (_cx(mob) - direction_center) * sign >= 0),
+                retained = min((mob for mob in target_pool if (_cx(mob) - direction_center) * sign >= 0),
                                key=_target_rank, default=None)
                 if retained is not None:
                     target = retained
@@ -8772,6 +9075,19 @@ class AutoBot:
                     want = sticky_side
             else:
                 want = self._smart_turn_side or self._smart_attack_face or facing or want
+
+        if (lane_normal and self._smart_turn_request is not None and turn_side != want
+                and 0 <= age <= .25 and not (evidence_packet or {}).get("dying_mobs")):
+            # Do not reverse a dispatched press mid-pulse on a single missing candidate.
+            # No new timer, no synthetic target, and never attack on this branch.
+            request_at, hold_for = self._smart_turn_request
+            sent_side, sent_at = self.kc.last_direction_press()
+            if (sent_side == turn_side and request_at <= sent_at <= now and now - sent_at < hold_for
+                    and set(self.kc.get_pressed()) == {turn_side}):
+                self._trace_turn_ack(now)
+                self._log_directional_wait("turn_in_progress", now, player, len(eligible),
+                                           detail=f" side={turn_side} next_side={want}")
+                return {"event": "smart_turn"}
 
         group_evidence = self._symmetric_evidence
         single_fallback = (symmetric_enabled and len(eligible) == 1 and not group_key
@@ -8808,12 +9124,7 @@ class AutoBot:
         self._smart_target_x = mcx
         # 进红框才算接战。已经在打的时候把判定放宽 15% 才退出 ——
         # 否则怪在红框边界上来回抖会让人物反复"接战/放手"，走位一顿一顿的。
-        in_range = bool(eligible)
-        if in_range:
-            self._smart_inrange_t = now       # 怪确实在红框里（后面"追上去"要用）
-            self._smart_chase_t = 0.0         # 回到框里 -> 追击计时归零
-
-        # ---- 久攻不死 = 假目标（掉落物/金币打不死）--------------------------------
+        self._smart_inrange_t = now
         lk = self._smart_lock
         if lk is None or abs(mcx - lk[0]) > 200 or abs(mcy - lk[1]) > 200:
             self._smart_lock = [mcx, mcy, now, mcx, mcx]
@@ -8824,10 +9135,10 @@ class AutoBot:
             lk[4] = max(lk[4], mcx)
         # 只有本次锁定实际提交过攻击才能开始判假，拒绝入队时暂停计时。
         if self._smart_acc_t > 0:
-            if in_range and (symmetric_group or self._smart_attack_face == want):
+            if symmetric_group or self._smart_attack_face == want:
                 self._smart_attack_acc += max(0.0, min(now - self._smart_acc_t, 0.5))
             self._smart_acc_t = now
-        if getattr(self, "SMART_FAKE_ON", True) and in_range and \
+        if getattr(self, "SMART_FAKE_ON", True) and \
                 self.SMART_GIVEUP_SEC > 0 and \
                 self._smart_attack_acc >= self.SMART_GIVEUP_SEC:
             span = lk[4] - lk[3]
@@ -8839,92 +9150,60 @@ class AutoBot:
             self._smart_exit(None)
             return None
         # ------------------------------------------------------------------------
-
-        if in_range:
-            # ★ 只有"怪真的进了红框"才算接战。红框外的怪一律不理，
-            #   所以激活/日志都放在这里 —— 否则红框外的怪每帧都会触发一次
-            #   "发现怪物"日志（20 条/秒），把日志刷爆。
-            if not self._smart_active:
-                self._smart_active = True
-                self._smart_hold_until = 0.0
-                self._pick_attack_key()
-                # 日志限频：怪反复进出红框时不刷屏（最多 3 秒一条）
-                if now >= getattr(self, "_smart_enter_log_t", 0.0):
-                    self._smart_enter_log_t = now + 3.0
-                    self.log("👁️ 智能打怪：怪进入红框 ×%d（目标在 %s），准备攻击（本轮按 %d 次）"
-                             % (len(eligible), want, self._smart_burst_count()))
-            if (review_pending and not group_debounced and now >= self._smart_tap_t
-                    and not (single_fallback and (pending_group_turn or fast_in_place))):
-                if self._group_review_started_at is None:
-                    self._group_review_started_at = now
-                if now - self._group_review_started_at < .08:
-                    self._pause_smart_turn(now, reason="group_review_pending")
-                    self._combat_review_wait_hint = "group_review_pending", len(eligible)
-                    return {"event": "smart_hold"}
-
-            if symmetric_group:
-                self._smart_turn_request = None
-                self._smart_released_turn = None
-                self._smart_turn_tries = 0
-                ready = True if 0 <= age <= .25 else None
-            elif group_mode and not group_key:
-                ready = self._group_fallback_turn(want, now, player, direction_dx,
-                                                  in_place_only=fast_in_place, allow_new_request=fallback_ready)
-            elif self._normal_turn_recheck_ready(now, target, player, want, len(eligible)):
-                ready = self._smart_turn_for_attack(want, now, player, len(eligible), recheck=True)
-            else:
-                ready = self._smart_turn_for_attack(want, now, player, len(eligible))
-            if ready is None:
-                self._smart_turn_tries = 0
-            elif not ready:
-                return {"event": "smart_turn"}
-            self.kc.release("left")
-            self.kc.release("right")
-            if symmetric_group and self._smart_turn_trace is not None:
-                self._trace_turn_release(time.monotonic(), "symmetric_attack")
-                self._finish_turn_trace("symmetric_attack")
-            if ready is None:
+        if not self._smart_active:
+            self._smart_active = True
+            self._smart_hold_until = 0.0
+            self._pick_attack_key()
+            # 日志限频：怪反复进出红框时不刷屏（最多 3 秒一条）
+            if now >= getattr(self, "_smart_enter_log_t", 0.0):
+                self._smart_enter_log_t = now + 3.0
+                self.log("👁️ 智能打怪：怪进入红框 ×%d（目标在 %s），准备攻击（本轮按 %d 次）"
+                         % (len(eligible), want, self._smart_burst_count()))
+        if (review_pending and not group_debounced and now >= self._smart_tap_t
+                and not (single_fallback and (pending_group_turn or fast_in_place))):
+            if self._group_review_started_at is None:
+                self._group_review_started_at = now
+            if now - self._group_review_started_at < .08:
+                self._pause_smart_turn(now, reason="group_review_pending")
+                self._combat_review_wait_hint = "group_review_pending", len(eligible)
                 return {"event": "smart_hold"}
-            attack_ready_at = self._smart_attack_ready_at()
-            if now >= attack_ready_at:
-                if group_mode:
-                    evidence_stamp = evidence_packet["capture_ts"] if evidence_packet is not None else stamp
-                    if not 0 <= time.time() - evidence_stamp <= .25:
-                        self._combat_review_wait_hint = "group_evidence_stale", len(eligible)
-                        return {"event": "smart_hold"}
-                if not self._submit_smart_attack(now, target, player, group_key, len(eligible),
-                                                 symmetric=symmetric_group, sticky=group_debounced, packet=evidence_packet):
-                    return {"event": "smart_hold"}
-            else:
-                self._log_directional_wait("tap_cooldown", now, player, len(eligible),
-                                           detail=f" remaining_ms={round((attack_ready_at - now) * 1000)}")
+
+        if symmetric_group:
+            self._smart_turn_request = None
+            self._smart_released_turn = None
+            self._smart_turn_tries = 0
+            ready = True if 0 <= age <= .25 else None
+        elif group_mode and not group_key:
+            ready = self._group_fallback_turn(want, now, player, direction_dx,
+                                              in_place_only=fast_in_place, allow_new_request=fallback_ready)
+        elif self._normal_turn_recheck_ready(now, target, player, want, len(eligible)):
+            ready = self._smart_turn_for_attack(want, now, player, len(eligible), recheck=True)
         else:
-            # ★ 红框外的怪【分两种】：
-            #   ① 上下层的怪永远不会走进红框 -> 完全不理，交回巡航（老行为，不变）
-            #   ② ★ 用户要求：**正在打**的怪走出红框、绿框还在 -> 追上去，不再站着干等。
-            #      放弃条件：跑太远（超过红框半宽 × SMART_CHASE_FACTOR）、
-            #                追太久（SMART_CHASE_MAX_SEC）还没进框、
-            #                或者绿框消失（由上面的 not alive 分支接管）。
-            #   站桩模式例外：站桩就是不离开点位，所以只站住等 SMART_KEEP_SEC。
-            # 出了红框 -> 记下来；下次再进框时"第一下立刻打"，不等上一只的间隔
-            self._smart_prev_inrange = False
-            if getattr(self, "_smart_active", False):
-                _was_in = float(getattr(self, "_smart_inrange_t", 0.0) or 0.0)
-                if getattr(self, "stand_mode", False):
-                    _keep = float(getattr(self, "SMART_KEEP_SEC", 1.0) or 0.0)
-                    if _keep > 0 and _was_in > 0 and (now - _was_in) <= _keep:
-                        self.kc.release("left"); self.kc.release("right")
-                        return {"event": "smart_keep_mob"}
-                    self._smart_exit(None)
-                    return None
-                _chase_max = float(self.attack_range_px) * \
-                    float(getattr(self, "SMART_CHASE_FACTOR", 2.2) or 2.2)
-                # 2026-10-08(用户要求): **追怪机制整个删掉** —— 怪物碰到红框才打，没碰到就不打。
-                #   原来这里会"朝怪走（按住方向键最多 SMART_CHASE_MAX_SEC=2.5 秒）"，
-                #   是用户反馈"智能打怪左右移动幅度大"的主因；贴红框竖线的挪步也一并删了。
-                #   现在：怪出了红框 -> 直接 _smart_exit 收工，角色一步都不挪。
-                self._smart_exit(None)
-            return None
+            ready = self._smart_turn_for_attack(want, now, player, len(eligible))
+        if ready is None:
+            self._smart_turn_tries = 0
+        elif not ready:
+            return {"event": "smart_turn"}
+        self.kc.release("left")
+        self.kc.release("right")
+        if symmetric_group and self._smart_turn_trace is not None:
+            self._trace_turn_release(time.monotonic(), "symmetric_attack")
+            self._finish_turn_trace("symmetric_attack")
+        if ready is None:
+            return {"event": "smart_hold"}
+        attack_ready_at = self._smart_attack_ready_at()
+        if now >= attack_ready_at:
+            if group_mode:
+                evidence_stamp = evidence_packet["capture_ts"] if evidence_packet is not None else stamp
+                if not 0 <= time.time() - evidence_stamp <= .25:
+                    self._combat_review_wait_hint = "group_evidence_stale", len(eligible)
+                    return {"event": "smart_hold"}
+            if not self._submit_smart_attack(now, target, player, group_key, len(eligible),
+                                             symmetric=symmetric_group, sticky=group_debounced, packet=evidence_packet):
+                return {"event": "smart_hold"}
+        else:
+            self._log_directional_wait("tap_cooldown", now, player, len(eligible),
+                                       detail=f" remaining_ms={round((attack_ready_at - now) * 1000)}")
         return {"event": "smart_attack"}
 
     def _smart_without_route(self):
@@ -8934,6 +9213,8 @@ class AutoBot:
             self._jp_seq = None
             self._jp_keep = ""
             self.st, self.sub_st = self.CRUISE, None
+        if self._coordinate_wait_enabled():
+            return self._wait_in_lane(time.monotonic(), "wait_no_mob")
         if self.can_start_without_waypoints():
             return self._smart_attack_tick() or {"event": "smart_wait"}
         if self._smart_active or self._smart_burst_until:
@@ -8997,6 +9278,7 @@ class AutoBot:
         self.run = True; self.st = self.START_DELAY; self.sub_st = None
         self._patrol_bounds_probe = self._patrol_return_side = self._patrol_return_goal = None
         self._patrol_role_recheck_until = None
+        self._reset_patrol_motion()
         self._logged_group_player_status = None
         self._group_last_owner_uncertain = float("-inf")
         self._last_symmetric_submission_at = None
@@ -9043,6 +9325,7 @@ class AutoBot:
         self._blind_move_t = None
         self._dir_watch = None
         self._tgt_repick_after = 0.0
+        self._close_attack = self._close_hold_deadline = None
         self._smart_active = False; self._smart_target_x = None; self._smart_missed = 0; self._smart_tap_t = 0.0; self._smart_face_dir = None
         self._smart_role_wait_deadline = None
         self._reset_group_attack_debounce()
@@ -9096,6 +9379,7 @@ class AutoBot:
         self._combat_review_projection = None
         self._combat_review_health = self._combat_review_last_hp_drop = self._combat_review_turn_proof = None
         self.run = False; self.st = self.IDLE; self.sub_st = None
+        self._close_attack = self._close_hold_deadline = None
         self._smart_active = False; self._smart_target_x = None
         self._smart_role_wait_deadline = None
         self._reset_group_attack_debounce()
@@ -9103,6 +9387,7 @@ class AutoBot:
         self._jp_keep = ""
         self._attack_jump_until = 0.0
         self._stand_attack_jump_until = 0.0
+        self._reset_patrol_motion()
         self._smart_reset_turn(reason="stopped")
         self._smart_verified_turn = None
         self._reset_route_recovery()
@@ -9611,7 +9896,8 @@ class AutoBot:
                     self._pick_next_target(only_layer=_min_layer)
                     self.st = self.CRUISE
                     self._enter_nav_horiz()
-                    self.log("🚀 启动延迟结束，开始巡航")
+                    self.log("🚀 坐标范围内索敌，无怪原地等待" if self._coordinate_wait_enabled()
+                             else "🚀 启动延迟结束，开始巡航")
                 else:
                     self.st = self.CRUISE
                     self.log("🚀 启动延迟结束，开始智能打怪")
@@ -10804,7 +11090,7 @@ class AutoBot:
         if not self.tgt or not self.layers:
             return None
         layer = self._layer_of(y)
-        if layer != self._layer_of(self.tgt[1]):
+        if layer != self._layer_of(self.tgt[1]) and not self._coordinate_wait_enabled():
             return None
         points = [(x, py) for x, py in self.layers[layer].get("waypoints", ())
                   if math.isfinite(x) and math.isfinite(py) and self._layer_of(py) == layer]
@@ -10914,6 +11200,11 @@ class AutoBot:
             self._patrol_role_recheck_until = now + .18
         if now >= self._patrol_role_recheck_until:
             return False
+        # A prediction may briefly extend an already held walk, never start one.
+        if (now < max(self._patrol_role_recheck_until - .08, self._patrol_hold_until)
+                and self._can_coast(now, self._patrol_point)
+                and not self._match_jump_point(*self._patrol_point)):
+            return True
         self.kc.release("left")
         self.kc.release("right")
         return True
@@ -10939,6 +11230,14 @@ class AutoBot:
                 confirmed = abs(x - previous_x) <= 10 and abs(y - previous_y) <= 1
         self._patrol_bounds_probe = (scope, stamp, x, y, confirmed)
         return confirmed, previous_x
+
+    def _can_continue_return(self, now, stamp):
+        goal, probe = self._patrol_return_goal, self._patrol_bounds_probe
+        return bool(goal and self._patrol_return_side == goal[1] and probe and probe[4]
+                    and probe[0] == (goal[0], goal[1], "inward")
+                    and 0 <= now - probe[1] <= self.PATROL_MOTION_GRACE
+                    and 0 <= now - stamp <= .25 and abs(probe[2] - goal[2]) > 2
+                    and set(self.kc.get_pressed()) == {goal[1]})
 
     def _pause_patrol_return(self, now):
         if self._patrol_return_side is not None:
@@ -10967,6 +11266,10 @@ class AutoBot:
         stamp = self._dot_sample_at
         if (not ok or not point or any(v is None or not math.isfinite(v) for v in point)
                 or not .70 <= self._dot_confidence <= 1. or not 0 <= now - stamp <= .25):
+            # 丢一帧只允许沿已确认的方向继续回拉，不更新确认时间。
+            if self._can_continue_return(now, stamp):
+                self._nav_pause_freeze()
+                return {"event": "route_bounds_wait_position"}
             self._patrol_bounds_probe = None
             self._pause_patrol_return(now)
             return {"event": "route_bounds_wait_position"} if goal is not None else None
@@ -10988,7 +11291,9 @@ class AutoBot:
         _, left, right = bounds
         if goal is None:
             dx = left - x if x < left else right - x if x > right else 0.
-            if abs(dx) <= 2.:
+            # Wait mode has no waypoint motion to bring a 1-2 px overshoot back.
+            # Use the same inclusive limits as _patrol_projection, still requiring two samples.
+            if abs(dx) <= (0. if self._coordinate_wait_enabled() else 2.):
                 self._patrol_bounds_probe = None
                 return None
             entry = "right" if dx > 0 else "left"
@@ -11007,6 +11312,12 @@ class AutoBot:
             arrived = True
         passed_opposite_edge = goal is not None and (x > right if entry == "right" else x < left)
         sample_region = "arrived" if arrived else "overshot" if passed_opposite_edge else "inward"
+        # 同层的轻微纵向抖动沿用最后一次可靠位置，不能掩盖到点、跨层或水平突跳。
+        if (sample_region == "inward" and abs(dx) > 2 and self._can_continue_return(now, stamp)
+                and 0 < stamp - probe[1] <= self.PATROL_MOTION_GRACE
+                and abs(x - probe[2]) <= 10 and 1 < abs(y - probe[3]) <= 2):
+            self._nav_pause_freeze()
+            return {"event": "route_bounds_wait_position"}
         confirmed, previous_x = self._patrol_position_vote((bounds, entry, sample_region), stamp, x, y)
         if arrived:
             self._pause_patrol_return(now)
@@ -11020,7 +11331,7 @@ class AutoBot:
 
         player = self._vision_player()
         status = self._combat_player_status(player)
-        observation = (None if cleared_combat_frame else
+        observation = (None if cleared_combat_frame or self._coordinate_wait_enabled() else
                        self._patrol_attack_evidence(now, player, status, include_empty=True,
                                                     returning=goal is not None))
         if observation is not None and observation[1]:
@@ -11070,59 +11381,15 @@ class AutoBot:
         self._patrol_return_side = side if self._human_hold_dir(side, now) else None
         return {"event": "route_bounds_return"}
 
-    def _wait_for_patrol_target(self, point, now, player, status):
-        if (not self._patrol_can_handoff(now) or self.blind_attack or not self.vision_enabled
-                or not self._model_wanted() or not self.tgt or status != "confirmed"
-                or self._smart_active or self._smart_turn_request is not None
-                or self._smart_released_turn is not None or self._patrol_return_goal is not None
-                or now < max(self._buff_cast_until, self._route_recovery_next_at, self._directional_edge_until,
-                             self._smart_burst_until, getattr(self, "_smart_burst_tap_end", 0.),
-                             self._normal_turn_attack_until)):
-            return False
-        x, y = point
-        if (x is None or y is None or not math.isfinite(x) or not math.isfinite(y)
-                or self._layer_of(y) != self._layer_of(self.tgt[1])
-                or not .70 <= self._dot_confidence <= 1. or not 0 <= now - self._dot_sample_at <= .25):
-            return False
-        bounds = self._patrol_lane_bounds(y)
-        if self._patrol_bounds_probe is not None or (bounds is not None and not bounds[1] <= x <= bounds[2]):
-            return False
-        vision = self._vision or {}
-        wall_now = time.time()
-        stamp = vision.get("capture_ts", vision.get("frame_ts", 0.))
-        captured = (vision.get("timing") or {}).get("captured_mono")
-        if (vision.get("provisional_role_frame") or not 0 <= wall_now - stamp <= .25
-                or (captured is not None and not 0 <= now - captured <= .25)):
-            return False
-
-        pbox = player.bbox
-        regular_current = (vision.get("regular_monsters_current")
-                           and isinstance(vision.get("monsters"), (tuple, list)))
-        if self.attack_pattern == "group":
-            if self._group_observation_required(vision):
-                packet = self._current_group_observation(vision, wall_now)
-                if (packet is None or not isinstance(packet.get("live_mobs"), (tuple, list))
-                        or captured is None or packet.get("captured_mono") != captured
-                        or packet.get("owner_state") != "confirmed" or packet.get("owner_bbox") != tuple(pbox)):
-                    return False
-            elif not regular_current:
-                return False
-            return self._group_mobs_in_box(pbox) == []
-
-        if vision.get("directional_observation") is not None:
-            packet = self._current_directional_observation(vision, now, wall_now)
-            if (packet is None or not isinstance(packet.get("live_mobs"), (tuple, list))
-                    or packet.get("position_source") != "confirmed" or packet.get("owner_bbox") != tuple(pbox)):
-                return False
-            mobs, dying = packet["live_mobs"], packet.get("dying_mobs", ())
-        elif regular_current:
-            mobs, dying = self._vision_monsters(), ()
-        else:
-            return False
-        left, _, right, _ = attack_box_bounds(pbox, self.attack_range_px, self.attack_box_h)
-        return not any(len(mob) >= 5 and mob[3] > 0 and mob[4] > 0 and left <= mob[1] + mob[3] * .5 <= right
-                       and self._same_layer(pbox, mob) and self._box_y_ok(mob, pbox)
-                       and self._group_live_target(mob, dying) for mob in mobs)
+    def _wait_in_lane(self, now, event):
+        self._end_patrol_chase()
+        self.kc.release("left")
+        self.kc.release("right")
+        self._move_dir = self._dir_watch = None
+        self._nav_pause_freeze()
+        self._stuck_last_x = self._stuck_last_y = None
+        self._stuck_last_move_t = now
+        return {"event": event}
 
     def _cruise(self, ok, p):
         r = {"event":"cruising"}
@@ -11370,12 +11637,23 @@ class AutoBot:
             captured = vision.get("capture_ts", vision.get("frame_ts", 0.))
             if not vision.get("provisional_role_frame") and 0 <= time.time() - captured <= .25:
                 self._patrol_role_recheck_until = None
+        self._patrol_point = p if ok and p and None not in p else None
+        if self._smart_chase and (not self._patrol_can_handoff(now) or self._patrol_return_goal is not None
+                                  or not self._patrol_point or status == "lost"):
+            self._end_patrol_chase()
         patrol_return = self._patrol_bounds_return(ok, p)
         patrol_observation = None
         if patrol_return is not None:
+            # A latched return owns its direction key, even if it matches the old chase.
+            self._smart_chase = None
             if patrol_return["event"] != "route_bounds_combat":
                 return patrol_return
             patrol_observation = patrol_return["observation"]
+        elif (status == "estimated" and self._smart_chase is not None
+              and self._can_coast(now, self._patrol_point)
+              and not self._match_jump_point(*self._patrol_point)):
+            self._nav_pause_freeze()
+            return {"event": "patrol_wait_combat"}
         elif (status == "estimated" and not self._smart_active and self.tgt and self._patrol_can_handoff(now)
               and now >= max(self._route_recovery_next_at, self._buff_cast_until, self._directional_edge_until,
                              getattr(self, "_smart_burst_tap_end", 0.), self._normal_turn_attack_until)
@@ -11392,9 +11670,37 @@ class AutoBot:
         #      改回 NAV_HORIZ（爬绳超时/跳失败换点/防卡死脱困都会），或者进入爬绳状态
         #      的那一帧顺序稍有偏差，怪一进红框就会把它抢走：上键被松开 -> 人从绳子上掉下来。
         #      所以这里不看它内部规则，直接不让它跑。
+        wait_here = self._coordinate_wait_enabled() and self.sub_st in (None, self.NAV_HORIZ)
         if self.sub_st != self.NAV_CLIMBING:
-            smart = (self._smart_attack_tick(patrol_observation=patrol_observation)
-                     if patrol_observation is not None else self._smart_attack_tick())
+            handoff = patrol_observation is None and self._patrol_can_handoff(now)
+            scan = self._scan_patrol_lane(now, player) if handoff else None
+            restricted = patrol_observation
+            if scan and (wait_here or self._seek_last_seen):
+                restricted = scan.observation
+            elif wait_here and scan is None:
+                if self.sub_st is None:
+                    self._enter_nav_horiz()
+                if not handoff and (self._jp_seq or self.kc.board_jump_active() or now < self._attack_jump_until):
+                    return {"event": "patrol_wait_combat"}
+                # No route, missing position, stale detection or first boundary probe.
+                # Never let any of these start a waypoint movement or an unscoped cast.
+                if self._smart_turn_request is not None:
+                    self._pause_smart_turn(now, reason="lane_unverified")
+                return self._wait_in_lane(now, "patrol_wait_combat")
+            if restricted is None:
+                smart = self._smart_attack_tick()
+            else:
+                smart = self._smart_attack_tick(patrol_observation=restricted,
+                                                lane_approach=bool(scan and scan.choices))
+            if smart is None and handoff:
+                smart = self._try_patrol_chase(now, scan)
+            if smart is not None and smart["event"] == "smart_chase":
+                self._nav_pause_freeze()
+                if self._check_stuck(*p, now):
+                    self._end_patrol_chase()
+                    return {"event": "enter_stuck"}
+                return smart
+            self._end_patrol_chase(resume=smart is None)
             if smart is not None:
                 # ★ 用户要求：一进智能打怪就"停表"（和爬绳共用同一套停表逻辑）
                 self._nav_pause_freeze()
@@ -11440,6 +11746,12 @@ class AutoBot:
             except Exception:
                 pass
         # 水平巡航先给智能打怪接管，起跳后由更新循环推进到动作结束。
+        if wait_here and not self._jp_seq:
+            if self.sub_st is None:
+                self._enter_nav_horiz()
+            if now < max(self._buff_cast_until, self._attack_jump_until, self._smart_burst_until):
+                return {"event": "patrol_wait_combat"}
+            return self._wait_in_lane(now, "wait_no_mob")
         if ok and p and self._try_start_jump_point(p):
             return {"event": "jump_point"}
         climb = self._climb_ready(ok, p)
@@ -11452,13 +11764,6 @@ class AutoBot:
             self._nav_pause_freeze()
             return self._state_climbing(p[0], p[1], self.tgt)
         now = time.monotonic()
-        if getattr(self, "wait_when_no_mob", False) and ok and p and self._wait_for_patrol_target(p, now, player, status):
-            self.kc.release("left")
-            self.kc.release("right")
-            self._nav_pause_freeze()
-            self._stuck_last_x = self._stuck_last_y = None
-            self._stuck_last_move_t = now
-            return {"event": "wait_no_mob"}
         self._nav_pause_t = 0.0     # 没在打怪 -> 下一次打怪重新开始计停表
         if self.sub_st is None:
             self._enter_nav_horiz()
@@ -11553,7 +11858,8 @@ class AutoBot:
         # ★ 2026-10-12：判据抽成 _arrive_box_ok()（向下容差单独收紧到 1px，可单测）。
         if self.sub_st != self.NAV_CLIMBING and self._arrive_box_ok(x, y, tgt):
             if self.sub_st != self.NAV_HORIZ or self.st != self.ATTACK:
-                self.kc.release_all()
+                if self.blind_attack or self.stand_mode:
+                    self.kc.release_all()
                 self._stuck_last_x = None
                 # ★ 2026-10-08：和主分流一致 —— 只在"点位范围内"才走站桩
                 if getattr(self, "stand_mode", False) and getattr(self, "_stand_in_point", True):
@@ -11564,7 +11870,7 @@ class AutoBot:
                 if not self.blind_attack:
                     # 盲打关闭：到达巡航点不打怪，直接换下一个点继续巡航（由智能打怪接管）
                     self._pick_next_target()
-                    self._enter_nav_horiz()
+                    self._enter_nav_horiz(continue_from=(x, y))
                     _now_a = time.monotonic()
                     if _now_a - getattr(self, "_arrived_log_t", 0.0) > 3.0:
                         self._arrived_log_t = _now_a
@@ -11690,8 +11996,10 @@ class AutoBot:
         self._enter_nav_horiz()
         return self._state_nav_horiz(x, y, tgt)
 
-    def _enter_nav_horiz(self):
-        self.kc.release_all()  # 确保进入水平导航前无残留按键
+    def _enter_nav_horiz(self, *, continue_from=None):
+        keep_direction = self._continuing_patrol(continue_from)
+        if not keep_direction:
+            self.kc.release_all()  # 确保进入水平导航前无残留按键
         self._dir_watch = None
         self._jump_start_y = None
         self.sub_st = self.NAV_HORIZ; self._nav_t0 = time.monotonic()
@@ -11704,7 +12012,9 @@ class AutoBot:
         self._jump_fail_count = 0
         # M3修复：状态切换时清空延迟按键，防止过时按键在不正确时机执行
         self.kc.clear_delayed()
-        self._move_dir = None; self._move_switch_until = 0.0  # 重置拟人换向记忆
+        if not keep_direction:
+            self._move_dir = None
+            self._move_switch_until = 0.0
 
     def _enter_vert_align(self, direction, tgt):
         # ★ 2026-10-08：只在"点位范围内"才拒绝（出范围要走整套巡航，含闪现/下跳）
@@ -12017,7 +12327,8 @@ class AutoBot:
 
         # 同层x对齐即到达（y偏差在同层不影响攻击，避免爬绳后按住上下卡住）
         if abs(dx) <= self.ARRIVE_X_THRESHOLD:
-            self.kc.release_all()
+            if self.blind_attack:
+                self.kc.release_all()
             self._stuck_last_x = None
             self._stuck_phase = "none"
             self._stuck_jump_count = 0
@@ -12026,7 +12337,7 @@ class AutoBot:
             if not self.blind_attack:
                 # 盲打关闭：到达巡航点不打怪，换下一个点继续巡航
                 self._pick_next_target()
-                self._enter_nav_horiz()
+                self._enter_nav_horiz(continue_from=(x, y))
                 _now_a = time.monotonic()
                 if _now_a - getattr(self, "_arrived_log_t", 0.0) > 3.0:
                     self._arrived_log_t = _now_a
@@ -12768,6 +13079,8 @@ class AutoBot:
             self.kc.release("left"); self.kc.release("right")
             return False
         opp = "left" if desired == "right" else "right"
+        if desired not in self.kc.get_pressed():
+            self._patrol_hold_until = now + self.PATROL_MOTION_GRACE
         self.kc.hold(desired); self.kc.release(opp)
         return True
 
@@ -13916,7 +14229,7 @@ class App:
         self.fake_detect_var = tk.StringVar(value="开" if self.cfg.get("smart_fake_enable", False) else "关")
         CyberDropdown(mg, variable=self.fake_detect_var, values=["开", "关"], width=5).grid(row=2, column=3, sticky="w", padx=(6, 0), pady=3)
         self.wait_when_no_mob_var = tk.BooleanVar(value=bool(self.cfg.get("wait_when_no_mob", False)))
-        tk.Checkbutton(mg, text="攻击范围无怪原地等待", variable=self.wait_when_no_mob_var,
+        tk.Checkbutton(mg, text="坐标范围内无怪原地等待", variable=self.wait_when_no_mob_var,
                        command=self._on_wait_when_no_mob_change, bg=Theme.BG, fg=Theme.TEXT,
                        activebackground=Theme.BG, activeforeground=Theme.ACCENT,
                        selectcolor="#151525", font=("Microsoft YaHei", 9), bd=0, highlightthickness=0).grid(
@@ -21327,7 +21640,8 @@ class App:
                     self.vision_panel.set_stationary_directional_combat(expires_at is not None, expires_at=expires_at)
                 attack = getattr(self.bot, "_monster_attack", None)
                 if self.vision_panel is not None and attack is not None:
-                    self.vision_panel.report_monster_attack(attack)
+                    self.vision_panel.report_monster_attack(
+                        attack, self.bot._close_attack if self.bot._smart_active else None)
                 self._update_ui(r)
                         #   看起来像脚本没真正跑起来"）：加一个**可选**状态诊断，
                 #   config.json 里写 "debug_state": true 才生效（默认关，不打扰别人）。

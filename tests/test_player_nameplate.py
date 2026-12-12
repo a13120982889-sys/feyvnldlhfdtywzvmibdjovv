@@ -5,6 +5,7 @@ from pathlib import Path
 from threading import Lock
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -158,7 +159,7 @@ class NameplatePreviewTests(unittest.TestCase):
         self.assertIs(rendered[0], frame)
         self.assertLess(delays[-1], 150)
 
-    def test_preview_keeps_grey_held_position_and_hides_attack_range(self):
+    def test_preview_holds_range_for_200ms_without_changing_nameplate_evidence(self):
         returned = (303, 127, 44, 68)
         panel = self.panel(
             RoleObservation(bbox=self.body, feet=(240, 195), last_bbox=self.body,
@@ -197,12 +198,15 @@ class NameplatePreviewTests(unittest.TestCase):
 
                 view._update_display_status()
                 self.assertTrue(captions[-1].endswith("人物已锁定"), captions[-1])
-                preview = panel._prepare_preview(frame, player, [])
+                with patch("vision_module.vision_panel.time.monotonic", return_value=now):
+                    preview = panel._prepare_preview(frame, player, [])
                 self.assertEqual(preview["mode"], "人物已锁定")
                 if not confirmed:
                     self.assertNotIn("0.00", preview["info"])
                 pixels = np.asarray(preview["pil"])
-                self.assertEqual(bool(np.any(np.all(pixels == (230, 40, 40), axis=2))), confirmed)
+                self.assertEqual(bool(np.any(np.all(pixels == (230, 40, 40), axis=2))), confirmed or now == 10.12)
+                self.assertIs(panel.latest()["player"], player)
+                self.assertEqual(player.predicted, not confirmed)
                 colors = [rectangle[4] for rectangle in panel._overlay_rectangles(frame.shape, player, [])]
                 self.assertEqual("#e62828" in colors, confirmed)
                 self.assertEqual("#929ca9" in colors, not confirmed)

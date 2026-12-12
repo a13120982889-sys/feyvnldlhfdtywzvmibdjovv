@@ -4,6 +4,7 @@ import json, math, os, time, threading
 from itertools import islice
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import SimpleNamespace
 import tkinter as tk
 from tkinter import ttk, messagebox
 import cv2, numpy as np
@@ -13,7 +14,7 @@ import win32gui
 
 if __package__:
     from .fairy_sprite_proof import FairyOwnerCalibration
-    from .game_view import MINIMAP_DOT, PREDICTED_FEET, draw_preview, overlay_label_anchor
+    from .game_view import COMBAT_PREVIEW_HOLD, MINIMAP_DOT, PREDICTED_FEET, PreviewContinuity, PreviewFrame, PreviewGuides, draw_preview, overlay_label_anchor
     from .hybrid_preview import HybridMonsterPreview
     from .nearby_mob_detector import (NearbyMobDetector, PERION_MAPS, REGIONAL_OVERLAP_MAPS, TOMB_III,
                                       filter_avatar_copies)
@@ -25,9 +26,10 @@ if __package__:
     from .roi_manager import attack_box_bounds
     from .tomb_scenery import TOMB_I, filter_tomb_group_duplicates, filter_tomb_scenery
     from .tomb_health_bar import has_monster_health_bar
+    from .monster_tracker import CloseTargetTracker
 else:
     from fairy_sprite_proof import FairyOwnerCalibration
-    from game_view import MINIMAP_DOT, PREDICTED_FEET, draw_preview, overlay_label_anchor
+    from game_view import COMBAT_PREVIEW_HOLD, MINIMAP_DOT, PREDICTED_FEET, PreviewContinuity, PreviewFrame, PreviewGuides, draw_preview, overlay_label_anchor
     from vision_module.hybrid_preview import HybridMonsterPreview
     from nearby_mob_detector import (NearbyMobDetector, PERION_MAPS, REGIONAL_OVERLAP_MAPS, TOMB_III,
                                      filter_avatar_copies)
@@ -39,6 +41,7 @@ else:
     from roi_manager import attack_box_bounds
     from tomb_scenery import TOMB_I, filter_tomb_group_duplicates, filter_tomb_scenery
     from tomb_health_bar import has_monster_health_bar
+    from monster_tracker import CloseTargetTracker
 
 BASE_DIR = Path(__file__).resolve().parent
 ASSET_ROOT = BASE_DIR / "vision_assets"
@@ -1062,6 +1065,9 @@ class MonsterDialog(tk.Toplevel):
         save_json(self.detector.cfg_path,self.detector.cfg);self.on_done();self.destroy()
 
 
+_PREVIEW_HOLD_SECONDS = .20
+
+
 class VisionPanel:
     """独立顶层预览窗口；隐藏窗口不停止识别。"""
 
@@ -1077,6 +1083,7 @@ class VisionPanel:
         self.last_state=None; self.last_monsters=[]; self.last_frame_ts=0.0
         self._group_attack = self._result_group_attack = False
         self._monster_attack = None
+        self._close_attack = self._result_close_contact = None
         self._result_group_review_pending = False
         self._result_group_hold_mobs = ()
         self._result_group_observation = None
@@ -1158,6 +1165,10 @@ class VisionPanel:
         self._last_yolo_preview_mobs = None
         self._last_overlay = ()
         self._preview_boxes = ()
+        self._preview_guides = None
+        self._preview_confirmed = None
+        # The embedded panel receives App.log. Read hints only, without invoking bot methods.
+        self._preview_bot = getattr(getattr(log, "__self__", None), "bot", None)
         self._last_annot_frame = None
         self._last_annot_ts = 0.0
         self._last_frame=None
@@ -1214,8 +1225,28 @@ class VisionPanel:
         return bool(self.yolo.available)
 
     # ---------- 预览窗口 / 怪物识别 共用的「玩家附近」矩形 ----------
-    def report_monster_attack(self, attack):
+    def report_monster_attack(self, attack, contact=None):
         self._monster_attack = attack
+        self._close_attack = contact
+
+    def _observe_close_target(self, tracker, frame, state, sample, map_id, group, packet, rows, current):
+        attack = getattr(self, "_close_attack", None)
+        if (attack is None or sample is None or not current
+                or (map_id, sample.epoch, group, getattr(state, "role_identity", None)) != attack.scope
+                or not getattr(state, "locked", False) or getattr(state, "predicted", False)
+                or not getattr(state, "bbox", None) or not 0 <= time.monotonic() - sample.captured_mono <= .25):
+            return None
+        if packet is not None:
+            if (packet.get("owner_state" if group else "position_source") != "confirmed"
+                    or packet.get("capture_sequence") != sample.sequence
+                    or packet.get("captured_mono") != sample.captured_mono
+                    or packet.get("capture_epoch") != sample.epoch or packet.get("map_id") != map_id
+                    or packet.get("owner_bbox") != tuple(state.bbox)):
+                return None
+            rows = packet["live_mobs"]
+        bounds = attack_box_bounds(state.bbox, self.attack_range_px, self.attack_box_h)
+        return tracker.observe(attack, frame, sample.captured_mono, state.bbox, bounds, rows or (),
+                               (packet or {}).get("dying_mobs", ()))
 
     def set_group_attack(self, enabled):
         with self._res_lock:
@@ -1735,6 +1766,8 @@ class VisionPanel:
         previous_sample_seq = None
         previous_sample_epoch = None
         last_reviewed_attack = getattr(self, "_monster_attack", None)
+        close_tracker = CloseTargetTracker()
+        continuity = PreviewContinuity()
         player_hint = None
         player_reference = None
         player_seen_at = 0.0
@@ -1790,6 +1823,9 @@ class VisionPanel:
                     do_reload = self._reload_pending
                     self._reload_pending = False
                     if reset_role or do_reload:
+                        continuity = PreviewContinuity()
+                        self._close_attack = None
+                        self._preview_confirmed = None
                         VisionPanel._clear_group_observations(self)
                     group_generation = getattr(self, "_group_observation_generation", 0)
                 if reset_role:
@@ -1858,6 +1894,9 @@ class VisionPanel:
                             self._last_frame = None
                             self._last_overlay = ()
                             self._preview_boxes = ()
+                            self._preview_guides = self._paint_preview = None
+                            continuity = PreviewContinuity()
+                            self._preview_confirmed = None
                             self._latest_pkg = None
                     if sample_problem in ("no_signal", "blank", "hdcp"):
                         self._worker_stop.wait(0.12)
@@ -2214,6 +2253,11 @@ class VisionPanel:
                         directional_observation = VisionPanel._directional_observation(
                             self, sample, st, context[0], directional_candidates, check_level=check_level,
                             confirmed_mobs=mobs, confirmed_world=confirmed_world)
+                    close_contact = VisionPanel._observe_close_target(
+                        self, close_tracker, f, st, sample, context[0], group_attack,
+                        observation if group_attack else directional_observation, mobs,
+                        not provisional_role_frame and (template_ran or yolo_ran)
+                        and (not observation_required or observation is not None))
                     self._last_frame = f
                     # 每隔几帧用当前检测结果复核待确认目标。
                     if not provisional_role_frame:
@@ -2243,23 +2287,54 @@ class VisionPanel:
                     shown = preview_mobs
                     if show_monsters and not group_attack:
                         shown = (*(mobs or ()), *held_tomb_preview, *airborne_preview, *preview_extra)
-                    _pv=None
+                    if show_monsters and close_contact is not None:
+                        # Paint the bounded hold separately, never in live_mobs or patrol_mobs.
+                        shown = tuple(m for m in shown if len(m) < 6 or m[5] != "pred")
+                        if close_contact["pred"] is not None:
+                            shown = (*shown, close_contact["pred"])
+                    # Stabilize only the raster overlay. Keep raw scores, hybrid inputs and
+                    # combat observations paired with their original measurement frame.
+                    display, guides, paint, _pv = st, None, None, None
+                    role_overlay = overlay = preview_boxes = ()
                     try:
-                        if (bool(getattr(self, "visible", False))
-                                and self._preview_needed()):
-                            _pv=self._prepare_preview(f, st, shown)
+                        if show_monsters:
+                            combat = VisionPanel._combat_preview_active(self, capture_mono)
+                            display = VisionPanel._preview_role(self, f.shape, st, capture_mono, sample, combat=combat)
+                            packet = observation if group_attack else directional_observation
+                            if not provisional_role_frame and (yolo_ran or template_ran):
+                                guides = VisionPanel._debug_guides(
+                                    self, st, shown, packet,
+                                    full_mobs=preview_mobs if use_full_frame_candidates and yolo_ran else ())
+                            ranges, matches = VisionPanel._role_overlay_boxes(self, f.shape, display)
+                            preview_boxes = VisionPanel._scored_preview_boxes(display, shown, ranges, matches)
+                            if merged:
+                                role_overlay = (*ranges, *matches)
+                                overlay = (*VisionPanel._monster_overlay_boxes(preview_mobs), *role_overlay)
+                            gone = [m[1:5] for m in (packet or {}).get("dying_mobs", ())]
+                            if close_contact and close_contact["status"] not in ("held", "visible"):
+                                gone.append(close_tracker.box)
+                            scope = (id(source), id(context), getattr(sample, "epoch", None), group_attack,
+                                     f.shape[:2], getattr(display, "role_identity", None))
+                            if getattr(st, "black_screen", False):
+                                continuity = PreviewContinuity()
+                            else:
+                                support = ()
+                                if combat and yolo_ran and use_full_frame_candidates:
+                                    if not packet:
+                                        gone.extend(m[1:5] for m in getattr(self.yolo, "dying_detections", ()) or ())
+                                    if not group_attack and (display is not st or provisional_role_frame):
+                                        support = VisionPanel._monster_overlay_boxes(preview_mobs, scored=True)
+                                paint = continuity.update(scope, capture_mono, preview_boxes, guides, gone,
+                                                          combat=combat, support=support)
+                        if bool(getattr(self, "visible", False)) and self._preview_needed():
+                            if provisional_role_frame and display is st and not continuity.actor:
+                                _pv = self._prepare_preview(f, st, shown)
+                            else:
+                                _pv = self._prepare_preview(f, st, shown, preview=(display, guides, paint))
                     except Exception as _pe:
                         _pv=None
                         try:self._log(f"预览图像准备异常：{_pe}")
                         except Exception:pass
-                    role_overlay = ()
-                    overlay = ()
-                    preview_boxes = ()
-                    if merged:
-                        ranges, matches = VisionPanel._role_overlay_boxes(self, f.shape, st)
-                        role_overlay = (*ranges, *matches)
-                        preview_boxes = VisionPanel._scored_preview_boxes(st, shown, ranges, matches)
-                        overlay = (*VisionPanel._monster_overlay_boxes(preview_mobs), *role_overlay)
                     with self._res_lock:
                         if (self._role_reset_pending or source is not self.frame_source
                                 or context is not self._nearby_map
@@ -2280,8 +2355,12 @@ class VisionPanel:
                         self._last_minimap_box = minimap_box
                         self._last_overlay = overlay
                         self._preview_boxes = preview_boxes
+                        self._preview_guides = guides
+                        self._paint_preview = paint if merged else None
                         self._last_annot_frame = f if merged else None
                         self._last_annot_ts = ts if merged else 0.0
+                        self._result_close_contact = close_contact
+                        self._result_frame_height = f.shape[0]
                         self.last_state=st; self.last_monsters=mobs; self.last_frame_ts=ts
                         self._result_group_attack = group_attack
                         self._result_group_review_pending = group_review_pending
@@ -2727,6 +2806,7 @@ class VisionPanel:
             else:
                 confirmed_hints = ()
         live = []
+        patrol_mobs = []
         attack_bounds = None
         if owner_box is not None:
             attack_bounds = attack_box_bounds(owner_box, self.attack_range_px, self.attack_box_h)
@@ -2735,6 +2815,8 @@ class VisionPanel:
                 if len(mob) < 5 or (len(mob) > 5 and mob[5] == "pred"):
                     continue
                 score, x, y, width, height = mob[:5]
+                if owner_state == "confirmed" and width > 0 and height > 0:
+                    patrol_mobs.append(tuple(mob[:5]))
                 if (width > 0 and height > 0 and left <= x + width * .5 <= right
                         and top <= y + height * .5 <= bottom):
                     live.append((float(score), int(x), int(y), int(width), int(height)))
@@ -2745,6 +2827,8 @@ class VisionPanel:
             "player_status": player_status,
             "owner_state": owner_state, "owner_bbox": tuple(owner_box) if owner_box is not None else None,
             "owner_age_s": owner_age, "live_mobs": tuple(live), "live_count": len(live),
+            # Wider, same-frame candidates for walking only. Never inflate live_count.
+            "patrol_mobs": tuple(patrol_mobs),
             "dying_mobs": dying, "dying_supported": dying_supported,
             **({"certified_stationary_world": True} if certified else {}),
             "continuity_count": len(confirmed_hints),
@@ -3094,6 +3178,9 @@ class VisionPanel:
                     "role_estimate_diagnostic": estimate_diagnostic, "role_estimate_result": role_result,
                     "provisional_role_frame": provisional_role_frame,
                     "monsters": list(self.last_monsters) if current and not provisional_role_frame and not certified else [],
+                    "frame_height": getattr(self, "_result_frame_height", 768),
+                    "close_contact": (getattr(self, "_result_close_contact", None)
+                                      if current and not provisional_role_frame else None),
                     "regular_monsters_current": (current and not provisional_role_frame and not certified
                                                  and getattr(self, "_result_regular_monsters_current", False)),
                     "frame_ts": self.last_frame_ts, "capture_ts": self._last_capture_ts,
@@ -3235,6 +3322,44 @@ class VisionPanel:
         except Exception:
             return True
 
+    def _combat_preview_active(self, stamp):
+        attack = getattr(self, "_monster_attack", None)
+        bot = getattr(self, "_preview_bot", None)
+        return bool((attack and -.10 <= stamp - attack[0] <= .80) or
+                    (getattr(bot, "run", False) and getattr(bot, "_smart_active", False)))
+
+    def _preview_role(self, shape, state, stamp, sample=None, *, combat=False):
+        """Hold only drawing geometry and the last confirmed facing, never a PlayerState."""
+        scope = (id(getattr(self, "frame_source", None)), id(getattr(self, "_nearby_map", None)),
+                 getattr(sample, "epoch", None), shape[:2], getattr(state, "role_identity", None))
+        box = getattr(state, "bbox", None)
+        if getattr(state, "black_screen", False):
+            self._preview_confirmed = None
+            return state
+        if box and getattr(state, "locked", False) and not getattr(state, "predicted", False):
+            facing = tuple(getattr(state, key, None) for key in ("face", "face_score", "face_margin"))
+            self._preview_confirmed = scope, stamp, tuple(box), facing
+            return state
+        last = getattr(self, "_preview_confirmed", None)
+        if last is None:
+            return state
+        previous, confirmed_at, (x, y, w, h), facing = last
+        hold = COMBAT_PREVIEW_HOLD if combat else _PREVIEW_HOLD_SECONDS
+        if (previous[:-1] != scope[:-1] or scope[-1] and previous[-1] and scope[-1] != previous[-1]
+                or not 0 <= stamp - confirmed_at <= hold):
+            self._preview_confirmed = None
+            return state
+        feet = getattr(state, "predicted_feet", None)
+        if feet and 0 <= feet[0] < shape[1] and 0 <= feet[1] < shape[0]:
+            dx, dy = feet[0] - x - w / 2, feet[1] - y - h
+            if abs(dx) <= 2 * w and abs(dy) <= h:
+                x, y = round(x + dx * .7), round(y + dy * .7)
+        # Preserve the display scope across a short loss without making a new observation.
+        return SimpleNamespace(bbox=(x, y, w, h), role_identity=previous[-1],
+                               face=facing[0], face_score=facing[1],
+                               face_margin=facing[2], minimap_dot=getattr(state, "minimap_dot", None),
+                               search_bbox=getattr(state, "search_bbox", None))
+
     def _role_overlay_boxes(self, shape, state):
         height, width = shape[:2]
         ranges, matches = [], []
@@ -3247,7 +3372,8 @@ class VisionPanel:
         player_box = getattr(state, "bbox", None) or getattr(state, "last_confirmed_bbox", None)
         if player_box:
             x, y, w, h = (int(value) for value in player_box)
-            predicted = getattr(state, "predicted", False)
+            predicted = (getattr(state, "predicted", False) or not getattr(state, "bbox", None)
+                         or not getattr(state, "locked", True))
             if predicted:
                 if feet is None:
                     matches.append((x, y, w, h, "#929ca9", ""))
@@ -3321,6 +3447,78 @@ class VisionPanel:
             except (TypeError, ValueError, OverflowError):
                 continue
         return rectangles
+
+    def _debug_guides(self, state, mobs, packet=None, *, full_mobs=()):
+        """A display-only snapshot. Never feed a preview candidate back to combat."""
+        if (not getattr(self, "cfg", {}).get("preview_debug_guides", True)
+                or not getattr(state, "locked", False) or getattr(state, "predicted", False)
+                or not getattr(state, "bbox", None)):
+            return None
+        x, y, w, h = player = tuple(map(int, state.bbox))
+        if w <= 0 or h <= 0:
+            return None
+        px, py = x + w / 2, y + h / 2
+        bot = getattr(self, "_preview_bot", None)
+        margin = getattr(bot, "SAME_LAYER_MARGIN", 14)
+        low, high = y - margin, y + h + margin
+        band = low, high
+        check_center = getattr(self, "_group_attack", False) or getattr(bot, "attack_box_y_custom", False)
+        if check_center:
+            _, top, _, bottom = attack_box_bounds(player, self.attack_range_px, self.attack_box_h)
+            band = top, bottom
+
+        # A chase stores minimap X. Reproject its delta with the scale from that chase.
+        now = time.monotonic()
+        hint = None
+        chase = getattr(bot, "_smart_chase", None)
+        point = getattr(bot, "_patrol_point", None)
+        if chase is not None and point and 0 <= now - chase.seen_at <= .25:
+            map_id, epoch, _, step = chase.scope
+            if not packet or (map_id, epoch) == (packet.get("map_id"), packet.get("capture_epoch")):
+                hint = px + (chase.target_x - point[0]) * step
+        elif getattr(bot, "_smart_active", False) and 0 <= now - bot._smart_seen_t <= .25:
+            hint = getattr(bot, "_smart_target_x", None)
+        elif bot is None:
+            attack = getattr(self, "_monster_attack", None)
+            if attack and 0 <= now - attack[0] <= .25:
+                hint = attack[1]
+
+        packet = packet or {}
+        # live_mobs may be clipped to RANGE. Use current measured boxes beyond it
+        # for drawing only, including full-frame detections outside the local ROI.
+        rows = packet.get("patrol_mobs", packet.get("live_mobs", mobs))
+        shown = VisionPanel._monster_overlay_boxes(mobs, scored=True)
+        measured = shown if rows is mobs else VisionPanel._monster_overlay_boxes(rows, scored=True)
+        full = () if full_mobs is mobs else VisionPanel._monster_overlay_boxes(full_mobs, scored=True)
+        outside = []
+        dying = packet.get("dying_mobs", ())
+        fake = tuple(getattr(bot, "_smart_fake", ())) if getattr(bot, "SMART_FAKE_ON", False) else ()
+        candidates = []
+        for row in (*measured, *(() if rows is mobs else shown), *full):
+            mx, my, mw, mh, _, label = row
+            cx, cy = mx + mw / 2, my + mh / 2
+            if (label == "PRED" or my > high or my + mh < low
+                    or check_center and not band[0] <= cy <= band[1]):
+                continue
+            if any(abs(cx - dx - dw / 2) <= max(mw, dw) / 2
+                   and abs(cy - dy - dh / 2) <= max(mh, dh) / 2
+                   for _, dx, dy, dw, dh, *_ in dying):
+                continue
+            if any(now - stamp < bot.SMART_FAKE_TTL
+                   and max(abs(cx - fx), abs(cy - fy)) <= bot.SMART_FAKE_RADIUS
+                   for fx, fy, stamp in fake):
+                continue
+            if row not in measured and abs(cx - px) <= self.attack_range_px:
+                continue
+            if (abs(cx - px) > self.attack_range_px and row not in shown
+                    and not any(_iou4(row[:4], old[:4]) >= .50 for old in (*shown, *outside))):
+                outside.append(row)
+            # Only associate a recent hint with a nearby current detection.
+            delta = abs(cx - hint) if hint is not None else math.inf
+            match = delta if delta <= max(24, mw / 2) else math.inf
+            candidates.append((match, abs(cx - px), abs(cy - py), (cx, cy)))
+        return PreviewGuides(player, band, min(candidates)[-1] if candidates else None, tuple(outside),
+                             getattr(state, "nameplate_tag_box", None))
 
     @staticmethod
     def _scored_preview_boxes(state, mobs, ranges, matches):
@@ -3408,9 +3606,17 @@ class VisionPanel:
         if packet.sample.sequence == packet.origin_sample.sequence:
             return packet.role_overlay
         fixed_labels = (MINIMAP_DOT, "SEARCH ROI")
-        if packet.actor_box is not None and packet.origin_actor_box is not None:
-            dx = packet.actor_box[0] - packet.origin_actor_box[0]
-            dy = packet.actor_box[1] - packet.origin_actor_box[1]
+        actor, origin = packet.actor_box, packet.origin_actor_box
+        elapsed = packet.sample.captured_mono - packet.origin_sample.captured_mono
+        if actor is None and packet.held_actor_box is not None and 0 <= elapsed <= _PREVIEW_HOLD_SECONDS:
+            actor = packet.held_actor_box
+            # A held display can be attached to a negative keyframe. Its tracker input stays None.
+            if origin is None:
+                origin = next((r[:4] for r in packet.role_overlay
+                               if r[-1] in ("NAME MATCH", "FEATURE MATCH") or r[-1].startswith("PLAYER")), None)
+        if actor is not None and origin is not None:
+            dx = actor[0] - origin[0]
+            dy = actor[1] - origin[1]
             return tuple((x, y, w, h, color, label) if label in fixed_labels
                          else (x + dx, y + dy, w, h, color, label)
                          for x, y, w, h, color, label in packet.role_overlay)
@@ -3436,7 +3642,8 @@ class VisionPanel:
                     or not 0 <= time.time() - self._last_annot_ts <= max_age
                     or getattr(self, "_group_attack", False) != getattr(self, "_result_group_attack", False)):
                 return None
-            return self._last_annot_frame, self._preview_boxes
+            return PreviewFrame(self._last_annot_frame, self._preview_boxes,
+                                getattr(self, "_preview_guides", None), getattr(self, "_paint_preview", None))
 
     def latest_detection_frame(self, max_age=0.5):
         with self._res_lock:
@@ -3478,7 +3685,7 @@ class VisionPanel:
             frame, overlay = self._last_annot_frame, self._last_overlay
         return self._paint_full_overlay(frame, overlay) if frame is not None else None
 
-    def _prepare_preview(self,frame,state,mobs):
+    def _prepare_preview(self,frame,state,mobs, *, preview=None):
         """把"预览窗口要显示的那张图"做好（在 worker 线程里跑，**绝不碰任何 Tk 对象**）。
 
         ★★★ 2026-10-17（交接文档 10.9 ①）：这一整段原来是 draw() 的正文，跑在 Tk 主线程 ——
@@ -3494,7 +3701,13 @@ class VisionPanel:
         H,W=frame.shape[:2]; bottom=si(self.cfg.get("bottom_ui_px",135),135); usable=max(1,H-bottom)
         # 先把会变的状态**快照**下来：state 是 worker 每帧复用的活对象，
         # 主线程晚一点再去读就会读到下一帧的值（错位一帧），这里提前取出来。
-        display_box = getattr(state, "bbox", None) or getattr(state, "last_confirmed_bbox", None)
+        paint = None
+        if preview is None:
+            display = self._preview_role(frame.shape, state, time.monotonic())
+            debug_guides = self._debug_guides(state, mobs)
+        else:
+            display, debug_guides, paint = preview
+        display_box = getattr(display, "bbox", None) or getattr(display, "last_confirmed_bbox", None)
         _bbox=tuple(int(v) for v in display_box) if display_box else None
         _locked=bool(getattr(state,"locked",False)); _predicted=bool(getattr(state,"predicted",False))
         _nameplate = getattr(state, "nameplate_status", "")
@@ -3571,9 +3784,12 @@ class VisionPanel:
         if _s<=0.0: _s=0.001
         _small = cv2.resize(_img, (max(1,int(_w*_s)), max(1,int(_ch*_s))),
                             interpolation=cv2.INTER_AREA if _s < 1.0 else cv2.INTER_NEAREST)
-        ranges, matches = self._role_overlay_boxes(frame.shape, state)
-        boxes = self._scored_preview_boxes(state, mobs, ranges, matches)
-        draw_preview(_small, boxes, (x1, y1 + _crop, _w, _ch))
+        if paint is not None:
+            boxes, debug_guides = paint
+        else:
+            ranges, matches = self._role_overlay_boxes(frame.shape, display)
+            boxes = self._scored_preview_boxes(display, mobs, ranges, matches)
+        draw_preview(_small, boxes, (x1, y1 + _crop, _w, _ch), debug_guides)
         pil = Image.fromarray(cv2.cvtColor(_small, cv2.COLOR_BGR2RGB))
         # ===== 状态文字 / 信息栏文字：一起在这里算好，主线程只贴文字 =====
         mode="黑屏" if _black else _nameplate or ("预测" if _predicted else "锁定" if _locked else "搜索")

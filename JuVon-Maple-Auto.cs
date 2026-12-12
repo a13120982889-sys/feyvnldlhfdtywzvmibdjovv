@@ -9,8 +9,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("JuVon-Maple-Auto")]
 [assembly: AssemblyProduct("JuVon-Maple-Auto")]
 [assembly: AssemblyDescription("JuVon-Maple-Auto")]
-[assembly: AssemblyVersion("3.9.2.0")]
-[assembly: AssemblyFileVersion("3.9.2.0")]
+[assembly: AssemblyVersion("3.9.3.0")]
+[assembly: AssemblyFileVersion("3.9.3.0")]
 
 internal static class Launcher
 {

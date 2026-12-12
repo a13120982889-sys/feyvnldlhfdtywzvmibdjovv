@@ -1,22 +1,88 @@
 # -*- coding: utf-8 -*-
-"""怪物跟踪器 v3：立即锁定 + 短锁定期 + 定向复检
-
-流程（按需求）：
-  1. 模型一旦报出目标 -> **立刻锁定**（哪怕只有一帧），这一帧就输出
-  2. 短锁定期内（默认 1.2 秒）：模型没报也继续补框 -> 框不会闪断
-  3. 锁定期内请求"**定向复检**"：把锁定区域单独裁出来再跑一次模型
-       · 命中 -> 确认是真怪，转入长期跟踪（按运动模型补框，抗遮挡）
-       · 连续几次都没命中 -> 判为假目标，丢弃
-  4. 运动预测改进：带 vy（会跳的怪也能跟）、**速度随预测帧数衰减** + **累计漂移上限**
-     （以前是速度不变一直外推，怪一消失框就一路飘走）
-
-输入/输出都是 (score, x, y, w, h[, name])；第 6 位：
-  ""      = 本帧真实检测到
-  "pred"  = 没检测到，按运动模型补的框
-"""
+"""Measured monsters and bounded predictions. Only current measurements can authorize attacks."""
 from __future__ import annotations
 
 import time
+
+if __package__:
+    from .tomb_health_bar import has_monster_health_bar
+else:
+    from tomb_health_bar import has_monster_health_bar
+
+
+class CloseTargetTracker:
+    """One acknowledged close-range attack. Predictions never become observations."""
+    MAX_AGE = .18
+    MAX_MISSES = 4
+
+    def __init__(self):
+        self.attack = None
+        self.result = None
+        self.stamp = None
+
+    def observe(self, attack, frame, stamp, owner, bounds, measured, dying):
+        if attack is None:
+            self.attack = self.result = self.stamp = None
+            return None
+        if attack is not self.attack:
+            self.attack = attack
+            self.box, self.score = attack.box, attack.score
+            self.last_seen = self.stamp = attack.captured
+            self.misses = 0
+            self.result = None
+        if stamp <= self.stamp:
+            return self.result if stamp == self.stamp else None
+        self.stamp = stamp
+        if stamp < attack.submitted:
+            return None
+        if self.result and self.result["status"] not in ("held", "visible"):
+            # Do not rearm a lost target because a bar or a different monster reappears.
+            self.result = dict(self.result, stamp=stamp)
+            return self.result
+
+        def publish(status, pred=None):
+            self.result = dict(status=status, submitted=attack.submitted, stamp=stamp,
+                               deadline=self.last_seen + self.MAX_AGE, pred=pred)
+            return self.result
+
+        x, y, w, h = self.box
+        cx, cy = x + w / 2, y + h / 2
+
+        def matches(row):
+            _, mx, my, mw, mh = row[:5]
+            return (abs(cx - mx - mw / 2) <= max(w, mw) / 2
+                    and abs(cy - my - mh / 2) <= max(h, mh) / 2)
+
+        left, top, right, bottom = bounds
+
+        def inside(rect):
+            mx, my, mw, mh = rect
+            return (mw > 0 and mh > 0 and left <= mx + mw / 2 <= right
+                    and top <= my + mh / 2 <= bottom
+                    and my + mh >= owner[1] - 14 and my <= owner[1] + owner[3] + 14)
+
+        if any(matches(d) for d in dying):
+            return publish("dying")
+        live = [m for m in measured if len(m) >= 5 and (len(m) < 6 or m[5] != "pred")
+                and inside(m[1:5])]
+        same = [m for m in live if matches(m)]
+        if same:
+            best = max(same, key=lambda m: _iou(self.box, m[1:5]))
+            self.box, self.score = tuple(best[1:5]), best[0]
+            self.last_seen = stamp
+            self.misses = 0
+            return publish("visible")
+        # An observed target leaving the box is not an occlusion.
+        if (live or not inside(self.box)
+                or any(matches(m) for m in measured if len(m) >= 5 and (len(m) < 6 or m[5] != "pred"))):
+            return publish("changed")
+        self.misses += 1
+        if self.misses > self.MAX_MISSES or stamp >= self.last_seen + self.MAX_AGE:
+            return publish("expired")
+        if not has_monster_health_bar(frame, self.box):
+            return publish("bar_lost")
+        # No velocity extrapolation at melee distance, even when the player turns.
+        return publish("held", (self.score, *self.box, "pred"))
 
 
 def _iou(a, b):
@@ -30,7 +96,7 @@ def _iou(a, b):
 
 class _Track:
     __slots__ = ("bbox", "score", "vx", "vy", "age", "hits", "misses", "name", "frames",
-                 "t0", "verified", "v_tries", "v_hits", "drift", "urgent")
+                 "t0", "last_seen", "last_box", "streak", "verified", "v_tries", "v_hits", "drift", "urgent")
 
     def __init__(self, bbox, score, name="", now=None):
         self.bbox = [float(v) for v in bbox]
@@ -43,6 +109,9 @@ class _Track:
         self.frames = 1
         self.name = name
         self.t0 = now if now is not None else time.monotonic()
+        self.last_seen = self.t0
+        self.streak = 1
+        self.last_box = tuple(self.bbox)
         self.verified = None          # None=待复检 / True=确认是真 / False=判假
         self.v_tries = 0
         self.v_hits = 0
@@ -170,7 +239,8 @@ class MonsterTracker:
             t.frames += 1
 
         # 2) 贪心匹配（按分数从高到低）
-        order = sorted(range(len(dets)), key=lambda i: -float(dets[i][0]))
+        order = sorted((i for i, row in enumerate(dets) if len(row) < 6 or row[5] != "pred"),
+                       key=lambda i: -float(dets[i][0]))
         used = set()
         for i in order:
             d = dets[i]
@@ -203,6 +273,9 @@ class MonsterTracker:
                 t.vy = (1.0 - self.smooth) * t.vy + self.smooth * dy
                 t.bbox = [nx, ny, db[2], db[3]]
                 t.score = 0.5 * t.score + 0.5 * float(d[0])
+                if now > t.last_seen:
+                    t.streak = t.streak + 1 if t.misses == 1 and now - t.last_seen <= .25 else 1
+                t.last_seen, t.last_box = now, tuple(t.bbox)
                 t.hits += 1
                 t.misses = 0
                 t.drift = 0.0                     # 又看到了 -> 漂移清零
@@ -217,6 +290,7 @@ class MonsterTracker:
                     t.name = d[5]
             else:
                 nm = d[5] if len(d) > 5 else ""
+                used.add(len(self.tracks))
                 self.tracks.append(_Track(db, float(d[0]), nm, now))
                 self.stats["new"] += 1
 
@@ -243,17 +317,13 @@ class MonsterTracker:
                 out.append((float(max(0.0, min(1.0, t.score))), int(t.bbox[0]),
                             int(t.bbox[1]), int(t.bbox[2]), int(t.bbox[3]), t.name))
                 continue
-            if t.verified:
-                if t.score < self.pred_min_score:
-                    continue
-                sc = t.score * (1.0 - 0.05 * t.misses)
-            else:
-                # 待复检：短锁定期内照样输出，让框不闪断（模型马上还会再确认一次）
-                if now - t.t0 > self.new_lock_sec:
-                    continue
-                sc = t.score * 0.9
-            out.append((float(max(0.0, min(1.0, sc))), int(t.bbox[0]), int(t.bbox[1]),
-                        int(t.bbox[2]), int(t.bbox[3]), "pred"))
+            # Keep tentative tracks for matching only. No one-frame background ghosts.
+            if (not t.verified or t.streak < 2 or t.score < self.pred_min_score
+                    or t.misses > CloseTargetTracker.MAX_MISSES
+                    or not 0 <= now - t.last_seen < CloseTargetTracker.MAX_AGE):
+                continue
+            sc = t.score * (1.0 - 0.05 * t.misses)
+            out.append((float(max(0.0, min(1.0, sc))), *map(int, t.last_box), "pred"))
         return out
 
     def debug_stats(self):
