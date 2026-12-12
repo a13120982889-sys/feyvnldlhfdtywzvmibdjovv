@@ -35,6 +35,95 @@ def overlay_label_anchor(label, left, top, right, bottom):
     return left, top - 2, "sw"
 
 
+def draw_preview(image, boxes, source_rect):
+    """Both previews paint into a private resized image, never into a capture frame."""
+    ox, oy, width, height = source_rect
+    ih, iw = image.shape[:2]
+    sx, sy = iw / width, ih / height
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    size = min(.47, max(.31, iw / 2200))
+    labels = []
+    for x, y, w, h, color, label in boxes:
+        x1, y1 = round((x - ox) * sx), round((y - oy) * sy)
+        x2, y2 = round((x + w - ox) * sx), round((y + h - oy) * sy)
+        if x2 < 0 or y2 < 0 or x1 >= iw or y1 >= ih or x2 <= x1 or y2 <= y1:
+            continue
+        ink = tuple(bytes.fromhex(color[1:]))[::-1]
+        if label == MINIMAP_DOT:
+            # Keep the original yellow pixel visible and the marker legible even at 1/3 scale.
+            cx, cy = round((x + w / 2 - ox) * sx), round((y + h / 2 - oy) * sy)
+            if 0 <= cx < iw and 0 <= cy < ih:
+                radius = max(5, round(7 * sx))
+                cv2.circle(image, (cx, cy), radius, (16, 26, 17), 4, cv2.LINE_AA)
+                cv2.circle(image, (cx, cy), radius, ink, 2, cv2.LINE_AA)
+                labels.append((label, ink, cx - radius, cy - radius, cx + radius, cy + radius))
+            continue
+        if label == PREDICTED_FEET:
+            center = ((x1 + x2) // 2, (y1 + y2) // 2)
+            cv2.circle(image, center, max(3, (x2 - x1) // 2), ink, 1)
+            cv2.drawMarker(image, center, ink, markerSize=max(6, x2 - x1), thickness=1)
+            continue
+        if label.startswith('RANGE'):
+            patch = image[max(0, y1):y2 + 1, max(0, x1):x2 + 1]
+            cv2.addWeighted(patch, .93, np.full_like(patch, ink), .07, 0, dst=patch)
+        # Thin edges keep sprites visible. Strong corners are reserved for subjects.
+        edge = (40, 40, 230) if label.startswith("RANGE") else ink
+        cv2.rectangle(image, (x1, y1), (x2, y2), edge, 1)
+        if label == 'NAMEPLATE':
+            continue
+        if label and label != 'SEARCH ROI':
+            arm = min(9, max(2, min(x2 - x1, y2 - y1) // 4))
+            for a, dx in ((x1, arm), (x2, -arm)):
+                for b, dy in ((y1, arm), (y2, -arm)):
+                    cv2.line(image, (a, b), (a + dx, b), ink, 2)
+                    cv2.line(image, (a, b), (a, b + dy), ink, 2)
+            labels.append((label, ink, x1, y1, x2, y2))
+
+    # Prefer the player's label over a nearby score. Never cover the player's face.
+    actor_bounds = [(x1, y1, x2, y2) for label, _, x1, y1, x2, y2 in labels
+                    if label.startswith(('PLAYER', 'ESTIMATED'))]
+    occupied = actor_bounds.copy()
+
+    def priority(item):
+        if item[0].startswith('PLAYER'):
+            return 0
+        return 1 if item[0].startswith('FEATURE') else 2
+
+    for label, ink, x1, y1, x2, y2 in sorted(labels, key=priority):
+        (tw, th), desc = cv2.getTextSize(label, font, size, 1)
+        bw, bh = tw + 9, th + desc + 4
+        if bw > iw or bh > ih:
+            continue
+        if label.startswith('FEATURE'):
+            # The hat is inside PLAYER. Leave both the avatar and its name unobscured.
+            left, top, right, bottom = next(
+                (bounds for bounds in actor_bounds
+                 if bounds[0] <= (x1 + x2) // 2 <= bounds[2] and bounds[1] <= (y1 + y2) // 2 <= bounds[3]),
+                (x1, y1, x2, y2))
+            positions = [(a, b) for a in (max(right, x2) + 5, min(left, x1) - bw - 5)
+                         if 0 <= a <= iw - bw
+                         for b in (y1, (y1 + y2 - bh) // 2, y2 - bh)]
+            positions.extend(((left, top - 2 * bh - 5), (left, bottom + bh + 5)))
+        elif label == MINIMAP_DOT:
+            mid_y = (y1 + y2 - bh) // 2
+            positions = [(a, mid_y) for a in (x2 + 4, x1 - bw - 4) if 0 <= a <= iw - bw]
+            positions.extend(((x1, y1 - bh - 4), (x1, y2 + 4)))
+        else:
+            positions = [(x1, y1 - bh - 2), (x1, y2 + 3), (x2 - bw, y1 - bh - 2),
+                         (x2 - bw, y2 + 3), (x1, y1 + 2)]
+        for a, b in positions:
+            if b < 0 or b + bh > ih:
+                continue
+            a = min(iw - bw, max(0, a))
+            if any(a < r and a + bw > l and b < d and b + bh > t for l, t, r, d in occupied):
+                continue
+            occupied.append((a, b, a + bw, b + bh))
+            cv2.rectangle(image, (a, b), (a + bw - 1, b + bh - 1), (31, 23, 14), -1)
+            cv2.rectangle(image, (a, b), (a + 1, b + bh - 1), ink, -1)
+            cv2.putText(image, label, (a + 5, b + th + 2), font, size, ink, 1, cv2.LINE_AA)
+            break
+
+
 class GameViewWindow:
     """全帧显示窗口。get_frame() 返回只读 BGR 帧或 None。"""
 
@@ -42,11 +131,13 @@ class GameViewWindow:
                  fps=20, on_click=None, log=None, click_enabled=False,
                  as_game_window=False, game_title="冒险岛怀旧服",
                  client_size=(1366, 768), *, embedded=False, get_overlay=None, get_player_status=None,
-                 get_nameplate_crop=None, get_detection_frame=None):
+                 get_nameplate_crop=None, get_detection_frame=None, raster_preview=False):
         self.parent = parent
         self.get_frame = get_frame
         self.get_overlay = get_overlay
         self.get_detection_frame = get_detection_frame
+        self.raster_preview = raster_preview
+        self._rendered_boxes = ()
         self.get_player_status = get_player_status
         self.get_nameplate_crop = get_nameplate_crop
         self.on_click = on_click
@@ -196,6 +287,7 @@ class GameViewWindow:
         waiting_text = "等待采集卡画面"
         has_frame = False
         get_detection_frame = getattr(self, "get_detection_frame", None)
+        raster = getattr(self, "raster_preview", False) and get_detection_frame is not None
         overlay = ()
         try:
             frame = None
@@ -208,7 +300,8 @@ class GameViewWindow:
             except Exception as e:
                 waiting_text = "取帧失败：%s" % str(e)[:60]
             if frame is not None and getattr(frame, "size", 0):
-                if self._render(frame):
+                changed = self._render(frame, overlay) if raster else self._render(frame)
+                if changed:
                     self._fps_n += 1
                 has_frame = True
             else:
@@ -225,9 +318,9 @@ class GameViewWindow:
             self._fps_n = 0
             self._fps_t = now
         if has_frame:
-            if get_detection_frame is not None:
+            if get_detection_frame is not None and not raster:
                 self._update_overlay(overlay)
-            elif self.get_overlay is not None:
+            elif get_detection_frame is None and self.get_overlay is not None:
                 self._update_overlay()
             self._update_display_status()
         else:
@@ -241,25 +334,28 @@ class GameViewWindow:
         self._schedule(round((self._next_due - now) * 1000))
 
     # ---------------- 画 ----------------
-    def _render(self, frame):
+    def _render(self, frame, boxes=()):
         try:
             cw = max(1, int(self.canvas.winfo_width()))
             ch = max(1, int(self.canvas.winfo_height()))
         except Exception:
             cw, ch = 1000, 560
         new_frame = frame is not self._last_frame
-        if not new_frame and (cw, ch) == self._last_canvas_size:
+        if (not new_frame and (cw, ch) == self._last_canvas_size
+                and boxes == self._rendered_boxes):
             return False
         H, W = frame.shape[:2]
         s = min(cw / max(1, W), ch / max(1, H))
         nw, nh = max(1, int(W * s)), max(1, int(H * s))
         if nw == W and nh == H and cw >= W and ch >= H:
             # 客户区够大：**1:1 原样显示**（冒充游戏窗口就是要这个效果）
-            small = frame
+            small = frame.copy() if boxes else frame
             nw, nh = W, H
         else:
             interp = cv2.INTER_AREA if s < 1.0 else cv2.INTER_NEAREST
             small = cv2.resize(frame, (nw, nh), interpolation=interp)
+        if boxes:
+            draw_preview(small, boxes, (0, 0, W, H))
         pil = Image.fromarray(cv2.cvtColor(small, cv2.COLOR_BGR2RGB))
         x0, y0 = (cw - nw) // 2, (ch - nh) // 2
         origin_changed = self._origin != (x0, y0)
@@ -280,6 +376,7 @@ class GameViewWindow:
             self._last_wh = (nw, nh)
             self._redraw_item(cw, ch)
         self._last_frame = frame
+        self._rendered_boxes = boxes
         self._last_canvas_size = (cw, ch)
         return new_frame
 

@@ -14,7 +14,7 @@ import numpy as np
 from map_title_match import register_wraith_minimap_artwork
 
 from .cw_minimap import observe_yellow_dot
-from .maple_auto_feature import build_calibration_feature
+from .maple_auto_feature import build_calibration_feature, choose_calibration_pair
 from .maple_auto_identity import AutoRoleIdentity
 from .maple_role_motion import predict_actor_feet
 from .player_localization_standalone.player_localization_lab.locator import PlayerLocator, VisualReacquireAnchor
@@ -74,6 +74,7 @@ class RoleObservation:
     estimate_diagnostic: RoleEstimateDiagnostic | None = None
     lost_stationary_owner: tuple[tuple, float] | None = None
     pose_status: str = ""
+    feature_score: float | None = None
 
 
 def locator_settings(map_id):
@@ -136,6 +137,9 @@ def calibration_image(frame, nameplate):
         for horizontal, upper, lower in ((0, 0, 0), (0, 1, 2), (2, 2, 3), (5, 3, 4)):
             left, right = max(0, x - horizontal), min(width, x + w + horizontal)
             top, bottom = max(0, y - upper), min(height, y + h + lower)
+            if right - left < 48:
+                left = min(max(0, x + w // 2 - 24), max(0, width - 48))
+                right = min(width, left + 48)
             if right - left < 48 or not 8 <= bottom - top <= 55:
                 continue
             sample = frame[top:bottom, left:right]
@@ -189,6 +193,7 @@ class StandaloneRoleTracker:
         self.samples = []
         self.next_scan = 0.
         self.calibration_scope = None
+        self._has_captured_poses = False
         self.scope_generation = 0
         self.scope_started = 0.
         self.refresh_appearance = refresh_appearance
@@ -282,7 +287,7 @@ class StandaloneRoleTracker:
             if old_scope == scope and 0 <= now - stamp <= 1.8:
                 try:
                     named, candidate = future.result()
-                except (ImportError, OSError, RuntimeError, ValueError) as error:
+                except (ImportError, OSError, RuntimeError, ValueError, cv2.error) as error:
                     self.log(f"人物标定暂不可用（{error}）")
                     self.next_scan = now + 5.
                 else:
@@ -294,9 +299,10 @@ class StandaloneRoleTracker:
                 if self.samples and (self.samples[-1][2].name != candidate.name or stamp - self.samples[0][0] > 2.5):
                     self.samples.clear()
                 self.samples.append((stamp, image, candidate))
-                self.samples = self.samples[-3:]
-                if len(self.samples) == 3:
-                    _, reference, previous = self.samples[0]
+                self.samples = self.samples[-5:]
+                pair = choose_calibration_pair(self.samples) if len(self.samples) >= 3 else None
+                if pair:
+                    (_, image, candidate), (_, reference, previous) = pair
                     polygon = build_calibration_feature(image, candidate.bbox, reference=(reference, previous.bbox))
                     prepared = calibration_image(image, candidate.nameplate_box) if polygon else None
                     if prepared is not None and self.assets.save(
@@ -305,12 +311,14 @@ class StandaloneRoleTracker:
                             expected=profile, input_gamma=prepared[2]):
                         self.log("人物外观已更新，正在重新锁定" if same_owner else "人物已自动标定（独立定位器）")
                         self.samples.clear()
+                        if self.worker is not None and hasattr(self.assets, "cleanup"):
+                            self.worker.submit(self.assets.cleanup)
                         return True
-        if self.job is None and proposals and (profile is None or owner or same_owner) and now >= self.next_scan:
+        if self.job is None and (profile is None or owner or same_owner) and now >= self.next_scan:
             if self.worker is None:
                 self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="StandaloneRoleCalibration")
             image = frame.copy()
-            future = self.worker.submit(self._read_identity, image, tuple(proposals), minimap, owner, refresh,
+            future = self.worker.submit(self._read_identity, image, (), minimap, owner, refresh,
                                         same_owner=same_owner)
             self.job = future, image, now, scope
             self.next_scan = now + (1.5 if profile is not None and not self.samples and not refresh else .22)
@@ -444,10 +452,12 @@ class StandaloneRoleTracker:
         # Reset the diagnostic scores, including calls that exit without a usable crop.
         detector.last_facing_scores = (0., 0.)
         previous_feature = detector.last_feature_bbox
+        previous_feature_score = getattr(detector, "last_feature_score", None)
         try:
             face, _, _ = detector._detect_facing_direction(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), feet)
         finally:
             detector.last_feature_bbox = previous_feature
+            detector.last_feature_score = previous_feature_score
         right, left = detector.last_facing_scores
         margin = abs(right - left)
         score = max(right, left)
@@ -1420,6 +1430,7 @@ class StandaloneRoleTracker:
             if self.locator is not None and self.calibration_scope is not None and stream_epoch != self.calibration_scope[3]:
                 self.locator.detector.reset_player_tracking()
             self.calibration_scope = scope
+            self._has_captured_poses = bool(profile and (Path(profile) / "pose_walk_left.png").is_file())
             self.scope_generation += 1
             self.scope_started = now
             self._teleport_at = 0.
@@ -1492,8 +1503,15 @@ class StandaloneRoleTracker:
             self.samples.clear()
             self.log("未能更新人物外观，请露出本人名牌后重试")
         manual_refresh = self.refresh_appearance
-        refresh = manual_refresh or bool(owner and now - max(self.last_lock, self.scope_started) > 1.)
-        if self._auto_calibrate(frame, now, proposals, minimap_box, profile, owner, self.scope_generation, refresh,
+        # A transient flash cannot downgrade a multi-pose profile to a single still.
+        # Keep checking the HUD for a different owner, even with a pose profile.
+        refresh = manual_refresh or bool(owner and not self._has_captured_poses
+                                         and now - max(self.last_lock, self.scope_started) > 1.)
+        if getattr(self, "collecting_poses", False):
+            if self.job is not None or self.samples:
+                self.job = None
+                self.samples.clear()
+        elif self._auto_calibrate(frame, now, (), minimap_box, profile, owner, self.scope_generation, refresh,
                                 same_owner=manual_refresh):
             self.refresh_appearance = False
             profile, owner, facing_confirmed = self.assets.active()
@@ -1713,4 +1731,5 @@ class StandaloneRoleTracker:
         score = evidence.get("glyph_score") if nameplate_box else feature.get("score")
         return RoleObservation(bbox=self.last_box, last_bbox=self.last_box, feet=feet, nameplate_box=nameplate_box,
                                facing=facing, face_score=face_score, face_margin=face_margin, pose_status=pose_status,
-                               feature_bbox=packet.get("feature_bbox"), score=float(score or .85), **options)
+                               feature_bbox=packet.get("feature_bbox"), feature_score=packet.get("feature_score"),
+                               score=float(score or .85), **options)

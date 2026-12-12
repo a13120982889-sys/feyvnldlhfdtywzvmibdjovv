@@ -1,0 +1,7 @@
+{
+  "detector_backend": "yolo",
+  "yolo_cw_model": "juvon_cw_v7_640.onnx",
+  "yolo_conf": 0.3,
+  "yolo_imgsz": 640,
+  "yolo_input_mode": "fullframe"
+}

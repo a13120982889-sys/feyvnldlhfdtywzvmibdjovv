@@ -15,6 +15,8 @@ class FeatureIdentity:
         if policy not in ('strict','balanced'):raise ValueError('Unknown feature identity policy')
         self.policy=policy
         self.fingerprint=fingerprint;self.references=[];self.origin='none';self.external_at=None
+        self.pose_references=[]
+        self.pose_variants=[]
         self.body_offset=body_offset
         self.viewport_scale=1.
         self.feature_geometry={}
@@ -22,6 +24,10 @@ class FeatureIdentity:
         if body is not None:
             h,w=body.shape[:2];self._learn(body,(w/2,h))
             if self.references:self.origin='manual_calibration'
+
+    def learn_pose(self, image, *, variant=False):
+        h, w = image.shape[:2]
+        self._learn(image, (w / 2, h), bank=self.pose_variants if variant else self.pose_references)
 
     def reset_geometry(self):
         self.track=None;self.pending=None;self.proposal=None;self.named_history=deque(maxlen=20);self.flow_factors=[None,None]
@@ -32,6 +38,8 @@ class FeatureIdentity:
     def inherit(self,other):
         if other is None or not self.fingerprint or self.fingerprint!=other.fingerprint:return False
         self.references=[r.copy() for r in other.references];self.origin=other.origin;self.external_at=other.external_at
+        self.pose_references=[r.copy() for r in other.pose_references]
+        self.pose_variants=[r.copy() for r in other.pose_variants]
         self.feature_geometry={k:deque(v,maxlen=9) for k,v in other.feature_geometry.items()}
         self.reset_geometry()  # Identity transfers, screen/world coordinates NEVER do.
         return True
@@ -56,15 +64,18 @@ class FeatureIdentity:
             epoch=context.get('camera_epoch'),flow_valid=bool(context.get('camera_valid')),
             flow_quality=float(context.get('camera_quality',0.)),teleport=context.get('teleport_at',0.))
 
-    def _learn(self,frame,feet):
+    def _learn(self,frame,feet,*,bank=None):
         x,y=map(round,feet);h,w=frame.shape[:2]
         scale=self.viewport_scale
         top=round(y-self.body_offset*scale);half=max(1,round(16*scale));height=max(1,round(28*scale))
         if x-half<0 or top<0 or x+half>w or top+height>h:return
         patch=cv2.resize(frame[top:top+height,x-half:x+half],(32,28),interpolation=cv2.INTER_AREA)
         if patch.shape[:2]!=(28,32) or np.std(cv2.cvtColor(patch,cv2.COLOR_BGR2GRAY))<8:return
-        if not self.references or np.mean(np.abs(patch.astype(float)-self.references[-1].astype(float)))>5:
-            self.references.append(patch);self.references=self.references[-4:]
+        references = self.references if bank is None else bank
+        if not references or np.mean(np.abs(patch.astype(float)-references[-1].astype(float)))>5:
+            references.append(patch)
+            if bank is None:
+                del references[:-4]
 
     def learn_feature_geometry(self,frame,feet,bbox,profile,at):
         """Called only for independently verified complete names, never estimates."""
@@ -133,7 +144,10 @@ class FeatureIdentity:
         if left<0 or upper<0 or right>w or lower>h:return -1.
         area=cv2.resize(frame[upper:lower,left:right],(44,44),interpolation=cv2.INTER_AREA)
         gray=cv2.cvtColor(area,cv2.COLOR_BGR2GRAY);best=-1.
-        for reference in self.references:
+        main = self.references + self.pose_references
+        for idx, reference in enumerate(main + self.pose_variants):
+            if idx >= len(main) and best >= .78:
+                break
             for patch in (reference,cv2.flip(reference,1)):
                 ref=cv2.cvtColor(patch,cv2.COLOR_BGR2GRAY)
                 _,score,_,loc=cv2.minMaxLoc(cv2.matchTemplate(gray,ref,cv2.TM_CCOEFF_NORMED))

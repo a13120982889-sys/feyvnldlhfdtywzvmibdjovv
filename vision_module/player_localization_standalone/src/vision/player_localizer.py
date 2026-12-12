@@ -82,7 +82,7 @@ class PlayerLocalizer:
         self.last_facing_scores = (0.0, 0.0)
         self.last_player_pos = None
         self.last_player_bbox = None
-        self.last_feature_bbox = None
+        self.last_feature_bbox = self.last_feature_score = None
         self.last_player_time = self.last_player_observed_time = 0.0
         self.player_location_context_getter = None
         self.player_location_frame_context_getter = None
@@ -378,7 +378,17 @@ class PlayerLocalizer:
             self._template_sources.read('player_nametag.png',flags=cv2.IMREAD_GRAYSCALE),identity_profile,body),body,
             body_offset=min(58,max(36,(native_profile or {}).get('offset_from_feet_y',81)-18)),
             policy=(self.attack_config or {}).get('player_feature_identity_policy','balanced'))
-        self.feature_identity.inherit(old_identity)
+        if not self.feature_identity.inherit(old_identity):
+            tags = ('walk_left', 'walk_right', 'jump', 'attack', 'group_attack')
+            for field, suffixes in (('pose_templates', ('',)), ('pose_variants', tuple(f'_{i}' for i in range(2, 9)))):
+                names = (native_profile or {}).get(field)
+                if not isinstance(names, list):
+                    continue
+                for name in (f'pose_{tag}{suffix}.png' for tag in tags for suffix in suffixes):
+                    if name in names:
+                        pose = self._template_sources.read(name)
+                        if pose is not None:
+                            self.feature_identity.learn_pose(pose, variant=field == 'pose_variants')
         body_source=next((name for name in ('player_body.png','player_feature_right.png','player_hat.png')
             if os.path.isfile(os.path.join(self.template_dir,name))), 'player_body.png')
         self.feature_identity.viewport_scale=self._template_sources.scale(body_source,shape)
@@ -413,7 +423,7 @@ class PlayerLocalizer:
         self._complete_name_observation = None
         self.last_player_pos = None
         self.last_player_bbox = None
-        self.last_feature_bbox = None
+        self.last_feature_bbox = self.last_feature_score = None
         self.last_player_time = 0.0
         self.last_player_observed_time = 0.0
         self.last_player_matched_this_frame = False
@@ -500,7 +510,7 @@ class PlayerLocalizer:
         if signature != getattr(self, '_player_exclusion_signature', ()):
             # A newly selected panel must invalidate an already locked UI name,
             # including the history/reuse branches, not only future searches.
-            self.last_player_pos = self.last_player_bbox = self.last_feature_bbox = None
+            self.last_player_pos = self.last_player_bbox = self.last_feature_bbox = self.last_feature_score = None
             self.last_player_time = self.last_player_observed_time = 0.0
             self.player_vx = self.player_vy = 0.0
             if hasattr(self, '_minimap_player_guard'):
@@ -605,7 +615,7 @@ class PlayerLocalizer:
                 if not np.isfinite(pfx) or not np.isfinite(pfy):
                     raise ValueError('non-finite player position')
             except (TypeError, ValueError):
-                self.last_feature_bbox = None
+                self.last_feature_bbox = self.last_feature_score = None
                 return self.current_facing, 0.0, False
             fh, fw = gray_frame.shape
             tw, th = tpl_r.shape[1], tpl_r.shape[0]
@@ -650,6 +660,7 @@ class PlayerLocalizer:
                     self.last_feature_bbox = (
                         x1 + best_loc[0], y1 + best_loc[1], tw, th
                     )
+                    self.last_feature_score = float(best_s)
 
                 candidate = "right" if diff > 0.0 else "left"
                 margin = abs(diff)
@@ -756,7 +767,7 @@ class PlayerLocalizer:
         self.last_player_pos = (px, py)
         self.last_player_bbox = (px-bw//2, py-bh, bw, bh)
         self.last_player_source = 'world_camera_estimate'
-        self.last_feature_bbox = None
+        self.last_feature_bbox = self.last_feature_score = None
         if callable(getattr(self, 'player_location_log_fn', None)) and now-getattr(self, '_last_camera_estimate_log_at', -1e9) >= 5:
             self._last_camera_estimate_log_at = now
             self.player_location_log_fn(f"🔎 [黄点镜头估算] 世界={packet['world']} "
@@ -877,6 +888,7 @@ class PlayerLocalizer:
     def _commit_player_location(self, vote, context, frame_width, strong=False, reset_velocity=False, identity_external=False):
         pfx, pfy = vote[:2]
         if self._point_excluded(pfx, pfy, 'player'):
+            self.last_feature_bbox = self.last_feature_score = None
             return False, None, None
         now = time.perf_counter()
         if reset_velocity:
@@ -1013,7 +1025,7 @@ class PlayerLocalizer:
         # A feature box is evidence from exactly one frame.  Never let a box
         # found on the ground survive after the character climbs onto a rope
         # where the feature becomes occluded.
-        self.last_feature_bbox = None
+        self.last_feature_bbox = self.last_feature_score = None
         if frame is None or frame.size == 0:
             self._name_diagnostics.note('pipeline','empty_frame')
             return False, None, None
@@ -1032,7 +1044,7 @@ class PlayerLocalizer:
             self._name_diagnostics.note('pipeline','visual_matching_suppressed')
             # Inject an actual detector miss, not a painted-over preview. Keep
             # yellow/camera/flow running; NO name, costume, facing or wall rescue.
-            self.last_feature_bbox = None
+            self.last_feature_bbox = self.last_feature_score = None
             if self._publish_camera_estimate(context, time.perf_counter(), frame.shape):
                 return True, self.last_player_pos, self.last_player_bbox
             self.last_player_pos = self.last_player_bbox = None
@@ -1055,7 +1067,9 @@ class PlayerLocalizer:
         recovery_name_votes = []
         complete_glyph_votes = []
         joint_name_votes = []
-        continuity_features = {}
+        # Keep raw per-frame template scores separate from weighted location votes.
+        # Several searches may nominate different features at the same feet.
+        feature_matches = {}
         identity_feature_candidates=[]
         verified_identity_features={}
         joint_evidence = {}
@@ -1283,6 +1297,7 @@ class PlayerLocalizer:
             result, feature_bbox = costume_cache[key]
             if feature_bbox is not None:
                 self.last_feature_bbox = feature_bbox
+                self.last_feature_score = float(result[1])
             return result
 
         def _scan_name_text(rx1, ry1, rx2, ry2):
@@ -1535,7 +1550,8 @@ class PlayerLocalizer:
                             # 此处分数用于“人物在哪里”的兜底定位，不能同时
                             # 作为“人物朝哪边”的结论。攻击动画可能让反向模板
                             # 暂时略高；统一交给带质量门槛与防抖的朝向判定器。
-                            self.last_feature_bbox = (fx1 + lx, fy1 + ly, fw_tpl, fh_tpl)
+                            feature_matches[pfx, pfy, 'two_stage_' + facing] = (
+                                (fx1 + lx, fy1 + ly, fw_tpl, fh_tpl), float(best_v))
                             if best_v >= 0.75 and allow_early_exit:
                                 return [(pfx, pfy, best_v * 1.8, f"two_stage_{facing}")]
                             votes.append((pfx, pfy, best_v * 1.5, f"two_stage_{facing}"))
@@ -1728,7 +1744,7 @@ class PlayerLocalizer:
                     margin=unique[0][2]-unique[1][2], minimum_margin=.05, threshold=threshold)
                 return []
             px,py,score,box,facing = unique[0]
-            continuity_features[(px,py)] = box
+            feature_matches[px, py, 'two_stage_continuity_' + facing] = (box, float(score))
             self._name_diagnostics.note('feature','feature_continuity_accepted',
                 feet=(px,py),feature_bbox=box,score=score,threshold=threshold,
                 expected=(px0,py0),tolerance=tolerance,identity='established_identity_continuation')
@@ -2010,6 +2026,8 @@ class PlayerLocalizer:
                     hx, hy = best_loc
                     pfx = int(round(min_x + hx + c_w / 2.0))
                     pfy = int(round(min_y + hy + c_h + self.costume_feet_offset_y))
+                    feature_matches[pfx, pfy, 'costume_rescue'] = (
+                        (min_x + hx, min_y + hy, c_w, c_h), float(best_v))
                     votes.append((pfx, pfy, best_v * 1.6, "costume_rescue"))
 
         # Appearance/trajectory evaluation is reserved for feature-only mode.
@@ -2048,7 +2066,9 @@ class PlayerLocalizer:
                 if report['confirmed']:
                     candidate=report['candidate'];px,py=candidate['feet']
                     verified_identity_features[(px,py)]=candidate['bbox']
-                    votes=[(px,py,candidate['score']*1.8,'two_stage_identity_'+candidate['facing'])]
+                    source = 'two_stage_identity_' + candidate['facing']
+                    feature_matches[px, py, source] = (candidate['bbox'], float(candidate['score']))
+                    votes=[(px,py,candidate['score']*1.8,source)]
                     recovered_location=True
 
         if votes:
@@ -2172,7 +2192,7 @@ class PlayerLocalizer:
             votes = accepted
         if not votes:
             full_part = next((p for p in player_parts if p[0] == 'nametag_full'), None)
-            self.last_feature_bbox = None
+            self.last_feature_bbox = self.last_feature_score = None
             partial = wall_nametag_candidates(frame, full_part, context, player_exclusions,
                                              self.mask_player_match_scores, now_t, self.last_player_pos)
             votes = [v for v in partial if self._player_vote_accepted(v[:2], context, now_t, fw)]
@@ -2196,23 +2216,28 @@ class PlayerLocalizer:
             self.last_player_joint_evidence=joint_evidence.get(best_vote[:2]) if best_vote[3]=='nametag_feature_joint' else None
 
             pfx, pfy = best_vote[0], best_vote[1]
+            self.last_feature_bbox = self.last_feature_score = None
             if any(r['x'] <= pfx < r['x']+r['w'] and r['y'] <= pfy < r['y']+r['h'] for r in player_exclusions):
                 return False, None, None
             strong = any(abs(pfx-x)<=6 and abs(pfy-y)<=6 for x,y in strong_name_votes)
-            if best_vote[3].startswith('two_stage_continuity_') and best_vote[:2] in continuity_features:
+            match = feature_matches.get((pfx, pfy, best_vote[3]))
+            if match is not None:
+                self.last_feature_bbox, self.last_feature_score = match
+            if best_vote[3].startswith('two_stage_continuity_') and match is not None:
                 # Preserve prior identity provenance across real, spatially
                 # consistent observations, including yellow-confirmed movement.
                 strong = True
-                self.last_feature_bbox = continuity_features[best_vote[:2]]
             if best_vote[:2] in verified_identity_features:
                 strong=True
-                self.last_feature_bbox=verified_identity_features[best_vote[:2]]
             if self._uses_camera_prior() and best_vote[3] == 'nametag_text':
                 strong = True  # Complete identity text, not just its decoration.
-            # Do not publish a feature box left by verification of another vote.
+            # Only the selected location can supply a costume box and score.
             if 'nametag' in best_vote[3] and self.costume_template_gray is not None:
-                self.last_feature_bbox = None
                 _verify_costume(pfx,pfy)
+            if self.last_feature_bbox is None and self.last_player_joint_evidence is not None:
+                joint = self.last_player_joint_evidence
+                self.last_feature_bbox = joint['feature_bbox']
+                self.last_feature_score = float(joint['feature_score'])
             return self._commit_player_location(best_vote, context, fw, strong=strong,
                 reset_velocity=recovered_location,identity_external=bool(best_vote[3]=='nametag_text'
                     and glyph_evidence_by_feet.get(best_vote[:2],{}).get('complete')))
@@ -2221,7 +2246,7 @@ class PlayerLocalizer:
             return True, self.last_player_pos, self.last_player_bbox
 
         if self._uses_camera_prior() and self._player_camera_prior.conflicted:
-            self.last_player_pos = self.last_player_bbox = self.last_feature_bbox = None
+            self.last_player_pos = self.last_player_bbox = self.last_feature_bbox = self.last_feature_score = None
             return False, None, None
 
         if self.last_player_source == 'world_camera_estimate':

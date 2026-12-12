@@ -495,6 +495,8 @@ class PlayerLocator:
             feature_count=len(self.detector.facing_templates_gray),
             observed=observed, conflicted=self.detector.player_localization_conflicted,
             player_bbox=bbox, feature_bbox=self.detector.last_feature_bbox,
+            feature_score=(getattr(self.detector, 'last_feature_score', None)
+                           if self.detector.last_feature_bbox is not None else None),
             joint_identity=copy.deepcopy(self.detector.last_player_joint_evidence),
             feature_identity=feature_identity,
             feature_identity_blocked=getattr(self.detector,'feature_identity_blocked',False),

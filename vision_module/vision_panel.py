@@ -13,7 +13,7 @@ import win32gui
 
 if __package__:
     from .fairy_sprite_proof import FairyOwnerCalibration
-    from .game_view import MINIMAP_DOT, PREDICTED_FEET, overlay_label_anchor
+    from .game_view import MINIMAP_DOT, PREDICTED_FEET, draw_preview, overlay_label_anchor
     from .hybrid_preview import HybridMonsterPreview
     from .nearby_mob_detector import (NearbyMobDetector, PERION_MAPS, REGIONAL_OVERLAP_MAPS, TOMB_III,
                                       filter_avatar_copies)
@@ -22,13 +22,12 @@ if __package__:
     from .standalone_role_assets import StandaloneRoleAssets
     from .standalone_role_geometry import StandaloneRoleGeometry
     from .raffle_pose_gate import PRIMEVAL_FOREST_III, RafflePoseGate
-    from .role_card import is_character_portrait_card
     from .roi_manager import attack_box_bounds
     from .tomb_scenery import TOMB_I, filter_tomb_group_duplicates, filter_tomb_scenery
     from .tomb_health_bar import has_monster_health_bar
 else:
     from fairy_sprite_proof import FairyOwnerCalibration
-    from game_view import MINIMAP_DOT, PREDICTED_FEET, overlay_label_anchor
+    from game_view import MINIMAP_DOT, PREDICTED_FEET, draw_preview, overlay_label_anchor
     from vision_module.hybrid_preview import HybridMonsterPreview
     from nearby_mob_detector import (NearbyMobDetector, PERION_MAPS, REGIONAL_OVERLAP_MAPS, TOMB_III,
                                      filter_avatar_copies)
@@ -37,7 +36,6 @@ else:
     from vision_module.standalone_role_assets import StandaloneRoleAssets
     from vision_module.standalone_role_geometry import StandaloneRoleGeometry
     from raffle_pose_gate import PRIMEVAL_FOREST_III, RafflePoseGate
-    from role_card import is_character_portrait_card
     from roi_manager import attack_box_bounds
     from tomb_scenery import TOMB_I, filter_tomb_group_duplicates, filter_tomb_scenery
     from tomb_health_bar import has_monster_health_bar
@@ -630,6 +628,7 @@ class PlayerState:
     lost_stationary_owner: tuple[tuple, float] | None = None
     world_prediction_limit_s: float = STATIONARY_WORLD_ESTIMATE_MAX_AGE
     pose_status: str = ""
+    feature_score: float | None = None
 
     def foot(self):
         if self.feet_point is not None:
@@ -1158,6 +1157,7 @@ class VisionPanel:
         self._last_yolo_mobs=None
         self._last_yolo_preview_mobs = None
         self._last_overlay = ()
+        self._preview_boxes = ()
         self._last_annot_frame = None
         self._last_annot_ts = 0.0
         self._last_frame=None
@@ -1658,16 +1658,13 @@ class VisionPanel:
                 self.standalone_role_assets, StandaloneRoleGeometry(), logger=self._log,
                 refresh_appearance=self._role_refresh_on_next_frame)
             self._role_refresh_on_next_frame = False
-        proposals = ()
-        if detected is not None:
-            proposals = tuple((score, box) for score, box in getattr(self.yolo, "character_detections", ())
-                              if not is_character_portrait_card(frame, box))
+        self._maple_role.collecting_poses = getattr(self, "_collecting_poses", False)
         lease = getattr(self, "_stationary_symmetric_combat_lease", None)
         stationary_combat = lease is not None and lease[0] <= now and time.monotonic() < lease[1]
         movement = getattr(self, "role_movement_active", None)
         teleport = getattr(self, "role_teleport_at", None)
         tracked = self._maple_role.update(
-            frame, now, map_id=self._preview_overlap_map_id(getattr(self, "frame_source", None)), proposals=proposals,
+            frame, now, map_id=self._preview_overlap_map_id(getattr(self, "frame_source", None)),
             minimap_box=self.yolo.minimap_box if detected is not None else None,
             stationary_symmetric_combat=stationary_combat,
             stationary_directional_combat=VisionPanel._directional_stationary_lease_active(self, now),
@@ -1720,6 +1717,7 @@ class VisionPanel:
             nameplate_body_bbox=tracked.bbox if tracked.nameplate_box else None,
             yellow_status=tracked.yellow_status,
             feature_bbox=tracked.feature_bbox, search_bbox=tracked.search_bbox,
+            feature_score=getattr(tracked, "feature_score", None),
             predicted_feet=tracked.predicted_feet,
             minimap_dot=tracked.minimap_dot,
             minimap_world_sample=getattr(tracked, "minimap_world_sample", None),
@@ -1859,6 +1857,7 @@ class VisionPanel:
                             self._last_capture_sample = None
                             self._last_frame = None
                             self._last_overlay = ()
+                            self._preview_boxes = ()
                             self._latest_pkg = None
                     if sample_problem in ("no_signal", "blank", "hdcp"):
                         self._worker_stop.wait(0.12)
@@ -1902,7 +1901,7 @@ class VisionPanel:
                     full_frame = input_mode.startswith("full") or input_mode in ("frame", "整帧")
                     if use_yolo and cw_yolo and full_frame and not self.yolo.loaded:
                         self.yolo._ensure_loaded()
-                    use_full_frame_candidates = use_yolo and full_frame and self.yolo.has_self
+                    use_full_frame_candidates = use_yolo and full_frame and (cw_yolo or self.yolo.has_self)
                     preview_scope = ((group_scope, self.attack_range_px, self.attack_box_h)
                                      if group_scope is not None and cw_yolo and use_full_frame_candidates
                                      and context[0] == TOMB_I else None)
@@ -1919,7 +1918,7 @@ class VisionPanel:
                                 and player_reference[0] is context and hint_age <= .55 else None)
                         yolo_started_ns = time.perf_counter_ns()
                         detected, candidates = self.yolo.detect(
-                            f, player_hint=hint, recover_overlap=True, probe_weak_players=True,
+                            f, player_hint=hint, recover_overlap=True, probe_weak_players=False,
                             reject_dying_overlap=cw_yolo and context[0] in REGIONAL_OVERLAP_MAPS,
                             all_levels=True,
                             collect_dying=cw_yolo and sample is not None,
@@ -2240,13 +2239,14 @@ class VisionPanel:
                     #   现在：这里顺手把显示用的 PIL 图做出来，主线程只 ImageTk.PhotoImage + 摆图。
                     #   只在**预览可见**且**上一张已经被画掉**时才准备 —— 预览 20 帧 / 识别 30 帧
                     #   的时候不会白做 1/3 的图，同一张图也不会被反复重画。
+                    # Publish the same rows even if the small preview window is hidden.
+                    shown = preview_mobs
+                    if show_monsters and not group_attack:
+                        shown = (*(mobs or ()), *held_tomb_preview, *airborne_preview, *preview_extra)
                     _pv=None
                     try:
                         if (bool(getattr(self, "visible", False))
                                 and self._preview_needed()):
-                            shown = preview_mobs if group_attack else (*(mobs or ()), *held_tomb_preview)
-                            if not group_attack:
-                                shown = (*shown, *airborne_preview, *preview_extra)
                             _pv=self._prepare_preview(f, st, shown)
                     except Exception as _pe:
                         _pv=None
@@ -2254,9 +2254,11 @@ class VisionPanel:
                         except Exception:pass
                     role_overlay = ()
                     overlay = ()
+                    preview_boxes = ()
                     if merged:
                         ranges, matches = VisionPanel._role_overlay_boxes(self, f.shape, st)
                         role_overlay = (*ranges, *matches)
+                        preview_boxes = VisionPanel._scored_preview_boxes(st, shown, ranges, matches)
                         overlay = (*VisionPanel._monster_overlay_boxes(preview_mobs), *role_overlay)
                     with self._res_lock:
                         if (self._role_reset_pending or source is not self.frame_source
@@ -2272,8 +2274,12 @@ class VisionPanel:
                         self._result_source = source
                         self._result_map = context
                         self._last_capture_sample = sample
+                        if getattr(self, "_collecting_poses", False):
+                            self._pose_frame = (capture_mono, sample.epoch if sample is not None else None,
+                                                f, minimap_box)
                         self._last_minimap_box = minimap_box
                         self._last_overlay = overlay
+                        self._preview_boxes = preview_boxes
                         self._last_annot_frame = f if merged else None
                         self._last_annot_ts = ts if merged else 0.0
                         self.last_state=st; self.last_monsters=mobs; self.last_frame_ts=ts
@@ -3286,7 +3292,7 @@ class VisionPanel:
                               if not any(_iou4(mob[1:5], full[1:5]) >= .50 for full in full_mobs)))
 
     @staticmethod
-    def _monster_overlay_boxes(mobs):
+    def _monster_overlay_boxes(mobs, *, scored=False):
         rectangles = []
         for monster in mobs or ():
             try:
@@ -3303,10 +3309,51 @@ class VisionPanel:
                     continue
                 x, y, w, h = (int(value) for value in bbox[:4])
                 if w > 0 and h > 0:
-                    rectangles.append((x, y, w, h, color, ""))
+                    label = ""
+                    if scored:
+                        if color == "#ffb400":
+                            label = "PRED"
+                        else:
+                            color = "#56ff83"
+                            score = monster[0] if isinstance(monster, (tuple, list)) else getattr(monster, "score", None)
+                            label = f"MON {float(score):.2f}" if score is not None and 0 <= float(score) <= 1 else "MON"
+                    rectangles.append((x, y, w, h, color, label))
             except (TypeError, ValueError, OverflowError):
                 continue
         return rectangles
+
+    @staticmethod
+    def _scored_preview_boxes(state, mobs, ranges, matches):
+        """Immutable display metadata only. No changes to detection or combat evidence."""
+        monsters = VisionPanel._monster_overlay_boxes(mobs, scored=True)
+        boxes = []
+        for x, y, w, h, color, label in ranges:
+            if color == "#e62828" and not label:
+                count = sum(1 for mx, my, mw, mh, _, title in monsters
+                            if title != "PRED" and x <= mx + mw / 2 <= x + w
+                            and y <= my + mh / 2 <= y + h)
+                label = f"RANGE  {count}"
+                if count:
+                    color = "#ff565b"
+                else:
+                    color = "#ffbc49"
+            boxes.append((x, y, w, h, color, label))
+        boxes.extend(monsters)
+        for x, y, w, h, color, label in matches:
+            if label in ("NAME MATCH", "FEATURE MATCH"):
+                side = getattr(state, "face", None)
+                strong = (side in ("left", "right") and (getattr(state, "face_score", 0) or 0) >= .45
+                          and (getattr(state, "face_margin", 0) or 0) >= .12)
+                label = "PLAYER " + side.upper() if strong else "PLAYER"
+                color = "#ffe54b"
+            elif label in ("FEATURE", "FEATURE LOCATED"):
+                # A head/hat match is independent of the nameplate and facing scores.
+                color, label = "#e577ef", "FEATURE"
+                score = getattr(state, "feature_score", None)
+                if score is not None and math.isfinite(score) and 0 <= score <= 1:
+                    label += f" {score:.2f}"
+            boxes.append((x, y, w, h, color, label))
+        return tuple(boxes)
 
     def _overlay_rectangles(self, shape, state, mobs):
         ranges, matches = VisionPanel._role_overlay_boxes(self, shape, state)
@@ -3371,6 +3418,25 @@ class VisionPanel:
         if packet.held_actor_box is None:
             return (*fixed, *(rect for rect in packet.role_overlay if rect[-1] in ("ESTIMATED", PREDICTED_FEET)))
         return (*fixed, (*packet.held_actor_box, "#52d9ff", "ESTIMATED"))
+
+    def collect_role_poses(self, enabled):
+        with self._res_lock:
+            self._collecting_poses = enabled
+            self._pose_frame = None
+
+    def role_pose_frame(self):
+        with self._res_lock:
+            if self._result_is_current():
+                return getattr(self, "_pose_frame", None)
+
+    def latest_preview_frame(self, max_age=0.5):
+        """Pair the image with its scores, independently of inter-frame CV tracks."""
+        with self._res_lock:
+            if (self._last_annot_frame is None or not self._result_is_current()
+                    or not 0 <= time.time() - self._last_annot_ts <= max_age
+                    or getattr(self, "_group_attack", False) != getattr(self, "_result_group_attack", False)):
+                return None
+            return self._last_annot_frame, self._preview_boxes
 
     def latest_detection_frame(self, max_age=0.5):
         with self._res_lock:
@@ -3505,30 +3571,9 @@ class VisionPanel:
         if _s<=0.0: _s=0.001
         _small = cv2.resize(_img, (max(1,int(_w*_s)), max(1,int(_ch*_s))),
                             interpolation=cv2.INTER_AREA if _s < 1.0 else cv2.INTER_NEAREST)
-        def _sx(v): return int(round(float(v) * _s))
-        def _sy(v): return int(round((float(v) - _crop) * _s))
-        def paint_role_box(box):
-            x, y, w, h, color, label = box
-            bounds = (_sx(x - x1), _sy(y - y1), _sx(x + w - x1), _sy(y + h - y1))
-            self._paint_overlay_box(_small, bounds, color, label)
-
         ranges, matches = self._role_overlay_boxes(frame.shape, state)
-        for box in ranges:
-            paint_role_box(box)
-        for m in (mobs or ()):
-            try:
-                score=float(m[0]); x=int(m[1]); y=int(m[2]); w=int(m[3]); h=int(m[4])
-            except Exception:
-                continue
-            nm=str(m[5]) if len(m)>5 else ""
-            is_pred = (nm == "pred")
-            col=(0,180,255) if is_pred else (0,255,0)
-            cv2.rectangle(_small,(_sx(x-x1),_sy(y-y1)),(_sx(x+w-x1),_sy(y+h-y1)),col,2)
-            _lab=(f"MON {score:.2f}" if is_pred else (f"{nm} {score:.2f}" if nm else f"MON {score:.2f}"))
-            cv2.putText(_small,_lab,(max(2,_sx(x-x1)),max(10,_sy(y-y1)-3)),
-                        cv2.FONT_HERSHEY_SIMPLEX,.28,col,1,cv2.LINE_AA)
-        for box in matches:
-            paint_role_box(box)
+        boxes = self._scored_preview_boxes(state, mobs, ranges, matches)
+        draw_preview(_small, boxes, (x1, y1 + _crop, _w, _ch))
         pil = Image.fromarray(cv2.cvtColor(_small, cv2.COLOR_BGR2RGB))
         # ===== 状态文字 / 信息栏文字：一起在这里算好，主线程只贴文字 =====
         mode="黑屏" if _black else _nameplate or ("预测" if _predicted else "锁定" if _locked else "搜索")

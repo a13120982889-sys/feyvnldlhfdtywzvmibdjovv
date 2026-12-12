@@ -35,6 +35,38 @@ def _repeatable_pixels(upper, reference):
     return (difference < 24).astype(np.uint8)
 
 
+def choose_calibration_pair(samples):
+    """Rank frames by repeatable face and hat detail, allowing mirrored poses."""
+    crops = []
+    for _, image, identity in samples:
+        x, y, w, h = identity.bbox
+        region = image[y+h-round(62*image.shape[0]/768):y+h,
+                       x+round(.24*w):x+round(.76*w)]
+        if not region.size:
+            return None
+        # A broad, luminous skill effect can repeat across consecutive frames.
+        # Do not promote it to a body template even if correlation is high.
+        body = region[len(region)//2:]
+        glare = (body.max(axis=2) > 222) & (body.min(axis=2) > 135)
+        obscured = glare.mean() > .29 and (body.min(axis=2) < 83).mean() < .33
+        crops.append(None if obscured else cv2.resize(cv2.cvtColor(region, cv2.COLOR_BGR2GRAY), (36, 62)))
+    best, pair = .48, None
+    for i, crop in enumerate(crops):
+        if crop is None:
+            continue
+        probe = crop[5:-5, 4:-4]
+        if probe.std() < 16:
+            continue
+        for j, other in enumerate(crops):
+            if other is None or i == j or samples[i][2].bbox[3] != samples[j][2].bbox[3]:
+                continue
+            score = max(cv2.minMaxLoc(cv2.matchTemplate(view, probe, cv2.TM_CCOEFF_NORMED))[1]
+                        for view in (other, cv2.flip(other, 1)))
+            if score > best:
+                best, pair = score, (samples[i], samples[j])
+    return pair
+
+
 def build_calibration_feature(frame, body, *, reference=None):
     """Return a native-frame polygon inside a verified body, or wait for a clearer view."""
     upper = _upper_crop(frame, body)
@@ -49,7 +81,7 @@ def build_calibration_feature(frame, body, *, reference=None):
     if np.std(cv2.cvtColor(core, cv2.COLOR_BGR2GRAY)) < 15:
         return None
 
-    # A narrow rim gives GrabCut observed background even when YOLO's body box is tight.
+    # A narrow rim gives GrabCut observed background even when the body box is tight.
     padded = cv2.copyMakeBorder(upper, 2, 2, 2, 2, cv2.BORDER_REPLICATE)
     mask = np.full(padded.shape[:2], cv2.GC_BGD, np.uint8)
     region = mask[2:-2, 2:-2]

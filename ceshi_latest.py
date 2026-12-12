@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-朦胧冒险岛视觉AI助手 v3.9.1
+JuVon-Maple-Auto v3.9.1
 
 """
 
@@ -563,7 +563,7 @@ class KamiConfig:
     TIMESTAMP_MAX_DIFF = 120
     ENABLE_CACHE = True
     DEBUG_MODE = False
-    GUI_TITLE = "Halcyon"      # 验证窗口标题
+    GUI_TITLE = "JuVon-Maple-Auto"      # 验证窗口标题
     CLIENT_VERSION = "3.92"          # ★ 客户端版本号（要和卡密后台「版本管理」一致）
     ENFORCE_VERSION = True           # True = 低于后台版本号就拒绝运行（强制更新）
     GUI_WIDTH = 420
@@ -1709,7 +1709,7 @@ class KamiAuthWindow:
             try:
                 messagebox.showwarning(
                     "需要更新",
-                    "%s\n\n请获取最新版 Halcyon 后再使用。\n（旧版本已停止服务）"
+                    "%s\n\n请获取最新版 JuVon-Maple-Auto 后再使用。\n（旧版本已停止服务）"
                     % result.get('detail', result.get('message', '')))
             except Exception:
                 pass
@@ -13048,7 +13048,7 @@ class App:
             root.report_callback_exception = self._report_callback_exception
         except Exception:
             pass
-        self.root.title("Halcyon")      # 软件名
+        self.root.title(KamiConfig.GUI_TITLE)      # 软件名
         self._vision_health_bad = ""      # 上一次报过的识别模型错误（避免刷屏）
 
         # --- 新增：设置主程序窗口图标 ---
@@ -13254,8 +13254,8 @@ class App:
         top.pack(fill="x")
         toolbar = tk.Frame(top, bg=Theme.PANEL)
         toolbar.pack(fill="x", padx=14, pady=(10, 8))
-        tk.Label(toolbar, text="Halcyon", bg=Theme.PANEL, fg=Theme.TEXT,
-                 font=("Segoe UI Semibold", 17)).pack(side="left")
+        tk.Label(toolbar, text=KamiConfig.GUI_TITLE, bg=Theme.PANEL, fg=Theme.TEXT,
+                 font=("Segoe UI Semibold", 13)).pack(side="left")
         self.lbl_status = tk.Label(toolbar, text="未连接", bg=Theme.PANEL, fg=Theme.WARN,
                                    font=("Microsoft YaHei UI", 9), padx=4)
         self.lbl_status.pack(side="left", padx=(10, 0))
@@ -13749,6 +13749,11 @@ class App:
                      bg_color=Theme.ACCENT, fg_color=Theme.BG, padx=10, pady=4).pack(side="left", padx=8)
         ModernButton(role_row, text="重新锁定", command=self._relock_maple_role,
                      bg_color=Theme.SURFACE, fg_color=Theme.TEXT, padx=10, pady=4).pack(side="left")
+        self.pose_button = ModernButton(role_row, text="一键采集", command=self._collect_role_poses,
+                                        bg_color=Theme.ACCENT, fg_color=Theme.BG, padx=10, pady=4)
+        self.pose_button.pack(side="left", padx=8)
+        ModernButton(role_row, text="清理旧模板", command=self._cleanup_role_templates,
+                     bg_color=Theme.SURFACE, fg_color=Theme.TEXT, padx=8, pady=4).pack(side="left")
         vr1=tk.Frame(vf,bg=Theme.BG);vr1.pack(fill="x",padx=8,pady=(0,3))
         # ★ 2026-10-14（用户要求）：按钮改成「预览窗口：开/关」下拉框，选项即时生效
         # ★ 2026-10-14（用户要求）：和上一行「视觉识别:」对齐 —— 标签不加 padx、
@@ -13760,6 +13765,9 @@ class App:
                                                values=["开", "关"], width=6,
                                                command=self._on_vision_win_change)
         self._cmb_vision_win.pack(side="left", padx=(6, 0))
+        self.pose_status = tk.Label(vr1, text="采集前请站在空旷平台，留出左右移动空间",
+                                    bg=Theme.BG, fg=Theme.TEXT2, font=("Microsoft YaHei", 9))
+        self.pose_status.pack(side="left", padx=10)
         # ★★★ 2026-10-13（用户要求）：
         #   · _vision_user_on = 「视觉识别」这个**总开关**的用户意图。关掉之后，
         #     任何打怪模式都不许再把模型偷偷拉起来（以前的偷跑 bug 见 _sync_vision_for_modes）；
@@ -15159,7 +15167,7 @@ class App:
                 and self.cfg.get("game_view_annotate", True)
                 and not getattr(self, "_lie_pass_on", False)
                 and self._capture_status()[0] == "video"):
-            return panel.latest_detection_frame()
+            return panel.latest_preview_frame()
         return None
 
     def _game_view_player_status(self):
@@ -15198,7 +15206,7 @@ class App:
                 self._preview_host, self._game_view_frame, fps=fps, embedded=True,
                 on_click=self._gv_on_click, log=self.log, click_enabled=self._gv_click_on,
                 get_detection_frame=self._game_view_detection_frame, get_player_status=self._game_view_player_status,
-                get_nameplate_crop=self._game_view_nameplate_crop)
+                get_nameplate_crop=self._game_view_nameplate_crop, raster_preview=True)
         except Exception as error:
             self.log(f"打开采集画面失败：{error}")
             return
@@ -19776,7 +19784,106 @@ class App:
         except Exception:
             pass
 
+    def _cleanup_role_templates(self):
+        if vars(self).get("_pose_capture") is not None:
+            return
+        from vision_module.standalone_role_assets import StandaloneRoleAssets
+        assets = StandaloneRoleAssets(APP_DIR)
+        if not assets.active()[1]:
+            self.pose_status.config(text="没有已确认角色的旧模板", fg=Theme.WARN)
+            return
+        if not messagebox.askyesno("清理旧模板", "删除当前角色的旧自动模板？当前使用的模板、手动标定和其他角色均保留。", parent=self.root):
+            return
+        count = assets.cleanup(keep=1)
+        self.pose_status.config(text=f"已删除 {count} 套旧自动模板，当前模板已保留", fg=Theme.GOOD)
+        self.log(f"已清理 {count} 套旧人物模板")
+
+    def _collect_role_poses(self):
+        active = vars(self).get("_pose_capture")
+        if active is not None:
+            active.cancel.set()
+            return
+        from vision_module.maple_pose_capture import PoseCapture, pose_plan
+
+        try:
+            if not self._vision_switch_on():
+                raise ValueError("请先开启视觉识别")
+            if self._international_event is not None or getattr(self, "_lie_paused", False):
+                raise ValueError("请先处理当前暂停状态")
+            if self._map_workshop.recording_route:
+                raise ValueError("请先结束路线录制")
+            dialog = getattr(self, "_maple_calibration_dialog", None)
+            if dialog is not None and dialog.winfo_exists():
+                raise ValueError("请先关闭手动标定")
+            if not self.bot.kc.input_available or getattr(self.bot.kc, "_alert_inputs_paused", False):
+                raise ValueError("输入通道尚未就绪")
+            actions = pose_plan(self.jkey.get(), self.akey.get(), self.bot.attack_pattern,
+                                self.group_attack_key_var.get())
+            if not self._ensure_vision_panel(auto_start=True, quiet=True):
+                raise ValueError("请先连接游戏画面")
+        except ValueError as error:
+            self.pose_status.config(text=str(error), fg=Theme.WARN)
+            self.log(f"无法采集人物 · {error}")
+            return
+
+        panel, source = self.vision_panel, self._frame_source
+        map_key, backend = self._workshop_locked_map(), self._input_backend_value()
+        resume = self.bot.run
+        task = PoseCapture(panel, self.bot.kc, actions)
+        if resume:
+            self._stop()
+        self._role_relock_request = None
+        self._pose_capture = task
+        self.btn_start.config(state="disabled", text="采集中…")
+        self.btn_stop.config(state="normal")
+        self.pose_button.set_text("取消采集")
+        self.log("开始采集人物 · " + " → ".join(f"{label}({key.upper()})" for _, label, key, *_ in actions))
+        panel.collect_role_poses(True)
+        task.thread.start()
+        wait_lock_until = None
+
+        def monitor():
+            nonlocal wait_lock_until
+            if (self.vision_panel is not panel or self._frame_source is not source
+                    or map_key != self._workshop_locked_map() or backend != self._input_backend_value()
+                    or not self._vision_switch_on() or self._international_event is not None
+                    or getattr(self, "_lie_paused", False) or self.bot.run):
+                task.cancel.set()
+            if task.thread.is_alive():
+                self.pose_status.config(text=task.status, fg=Theme.ACCENT)
+                self.root.after(50, monitor)
+                return
+            if task.success and not task.cancel.is_set():
+                if wait_lock_until is None:
+                    panel.reload_role_templates()
+                    wait_lock_until = time.monotonic() + 4.
+                player = panel.latest().get("player")
+                if player is None or not player.locked or player.predicted:
+                    if time.monotonic() < wait_lock_until:
+                        self.pose_status.config(text="已采集，正在重新锁定本人", fg=Theme.ACCENT)
+                        self.root.after(100, monitor)
+                        return
+                    task.status = "模板已保存，暂未锁定本人"
+                    task.success = False
+            self._pose_capture = None
+            self.pose_button.set_text("一键采集")
+            self.btn_start.config(state="normal", text="开始")
+            self.btn_stop.config(state="disabled")
+            ok = task.success and not task.cancel.is_set()
+            self.pose_status.config(text=task.status, fg=Theme.GOOD if ok else Theme.WARN)
+            self.log(task.status)
+            if ok:
+                removed = task.assets.cleanup()
+                if removed:
+                    self.log(f"自动清理 {removed} 套旧人物模板，保留最近三套及手动标定")
+                if resume:
+                    self._start(_silent=True)
+
+        self.root.after(50, monitor)
+
     def _relock_maple_role(self):
+        if vars(self).get("_pose_capture") is not None:
+            return
         if not self._vision_switch_on():
             self.vision_status_label.config(text="请开启视觉识别，再重新锁定人物", fg=Theme.WARN)
             return
@@ -19805,6 +19912,8 @@ class App:
         self.root.after(200, update_status)
 
     def _open_maple_calibration(self):
+        if vars(self).get("_pose_capture") is not None:
+            return
         dialog = getattr(self, "_maple_calibration_dialog", None)
         if dialog is not None and dialog.winfo_exists():
             dialog.lift()
@@ -20766,6 +20875,8 @@ class App:
         return int(getattr(self.bot, "ATTACK_BOX_H_DEFAULT", 78)), False
 
     def _start(self, _silent=False):
+        if vars(self).get("_pose_capture") is not None:
+            return
         if vars(self).get("_international_event") is not None:
             self.log("[本地报警] 请处理现场并按「停止报警」，再手动开始")
             return
@@ -20941,6 +21052,8 @@ class App:
             pass
 
     def _stop(self):
+        if vars(self).get("_pose_capture") is not None:
+            self._pose_capture.cancel.set()
         self._capture_run_paused = False
         self.bot.stop()
         if self.vision_panel is not None:
@@ -21669,6 +21782,8 @@ class App:
     def _perform_full_cleanup(self):
         """停止输入与采集。"""
         self._capture_closing = True
+        if vars(self).get("_pose_capture") is not None:
+            self._pose_capture.cancel.set()
         for worker in (getattr(self, "_international_alert", None), getattr(self, "_international_sound", None)):
             if worker is not None:
                 worker.close()
@@ -21795,7 +21910,7 @@ def _focus_existing_window():
             buf = ctypes.create_unicode_buffer(n + 1)
             u.GetWindowTextW(hwnd, buf, n + 1)
             t = buf.value
-            if "Halcyon" in t:   # 2026-10-15 用户要求：删掉与游戏/被控端的互斥，只认自己
+            if t in (KamiConfig.GUI_TITLE, "Halcyon"):   # 2026-10-15 用户要求：删掉与游戏/被控端的互斥，只认自己
                 found.append(hwnd)
             return True
 
@@ -21812,9 +21927,9 @@ def _focus_existing_window():
 def _warn_already_running():
     """弹个提示框（不依赖 Tk，纯 Win32）"""
     if _focus_existing_window():
-        msg = "Halcyon 已经在运行。请继续使用已打开的窗口。"
+        msg = f"{KamiConfig.GUI_TITLE} 已经在运行。请继续使用已打开的窗口。"
     else:
-        msg = "Halcyon 的上一实例正在启动或退出，暂时没有可显示的窗口。请稍后重新打开。"
+        msg = f"{KamiConfig.GUI_TITLE} 的上一实例正在启动或退出，暂时没有可显示的窗口。请稍后重新打开。"
     try:
         ctypes.windll.user32.MessageBoxW(None, msg, "已经在运行", 0x00000040)
     except Exception:

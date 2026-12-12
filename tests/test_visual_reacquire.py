@@ -204,6 +204,8 @@ class AnchoredFeatureContinuationTests(TestCase):
                 self.assertEqual(report['selected']['source'], 'two_stage_continuity_right')
                 accepted = self._diagnostic('feature_continuity_accepted')
                 self.assertAlmostEqual(accepted['score'], score)
+                self.assertAlmostEqual(self.detector.last_feature_score, score)
+                self.assertEqual(tuple(accepted['feature_bbox']), self.detector.last_feature_bbox)
                 self.assertEqual(accepted['threshold'], .68)
 
     def test_requires_a_strong_anchor_and_trusted_camera(self):

@@ -61,6 +61,24 @@ def _write_image(path, image):
     path.write_bytes(encoded.tobytes())
 
 
+def _clear_nameplate_glare(tag):
+    """Keep bright mist out of the stored ink mask without relaxing live checks."""
+    original = NameplateIdentity(tag)
+    if original.gray is None or original.polarity != "bright":
+        return tag
+    gray = cv2.cvtColor(tag, cv2.COLOR_BGR2GRAY)
+    amount = min(48, int(np.median(gray)) - 90, int(np.percentile(gray, 95)) - 171)
+    if amount <= 0:
+        return tag
+    adjusted = cv2.subtract(tag, (amount, amount, amount, 0))
+    identity = NameplateIdentity(adjusted)
+    if (identity.gray is not None and identity.polarity == "bright"
+            and identity.white.sum() >= .38 * original.white.sum()
+            and identity.assess(tag)["complete"]):
+        return adjusted
+    return tag
+
+
 def _rect(box, shape, minimum, maximum):
     return rectangle(dict(zip(('x', 'y', 'w', 'h'), box, strict=True)), shape,
                      minimum=minimum, maximum=maximum)
@@ -107,6 +125,47 @@ class StandaloneRoleAssets:
 
     def input_gamma(self, profile):
         return self._input_gamma if profile == self._active[0] else 1.
+
+    def cleanup(self, *, keep=3):
+        """Only prune generated automatic profiles of the active character."""
+        deleted = 0
+        with _WRITE_LOCK:
+            current, owner, _ = self.active()
+            if not current or not owner or keep < 1 or self.root.resolve() != self.root:
+                return 0
+            managed = re.compile(
+                r"(?:player_(?:body|hat|nametag|feature_(?:mask_)?(?:left|right))"
+                r"|pose_(?:walk_left|walk_right|jump|attack|group_attack)(?:_[2-8])?"
+                r"|skill_(?:attack|group_attack)_\d{2})"
+                r"(?:__source_\d+x\d+_[0-9a-f]{12})?\.png")
+            candidates = []
+            try:
+                for folder in self.root.glob('profile-*'):
+                    if (folder == current or not re.fullmatch(r'profile-[0-9a-f]{32}', folder.name)
+                            or not folder.is_dir() or folder.is_symlink() or folder.resolve() != folder):
+                        continue
+                    try:
+                        data = _json(folder / _PROFILE)
+                        if data.get('automatic_owner') != owner or data.get('facing_confirmed') is not False:
+                            continue
+                        candidates.append((float(data['created_at']), folder))
+                    except (OSError, ValueError, TypeError, KeyError):
+                        continue
+                for _, folder in sorted(candidates, reverse=True)[keep-1:]:
+                    if _selected(self.root, self.marker) != current:
+                        break
+                    files = list(folder.iterdir())
+                    if any(f.is_symlink() or not f.is_file() or f.resolve().parent != folder
+                           or (f.name not in (_PROFILE, 'player_template_sources.json')
+                               and not managed.fullmatch(f.name)) for f in files):
+                        continue
+                    for f in files:
+                        f.unlink()
+                    folder.rmdir()
+                    deleted += 1
+            except (OSError, ValueError):
+                pass  # A busy file must not invalidate an already published profile.
+        return deleted
 
     def _commit(self, images, data, size):
         self.root.mkdir(parents=True, exist_ok=True)
@@ -168,7 +227,7 @@ class StandaloneRoleAssets:
         self._commit(images, data, size)
 
     def save(self, *, frame, nameplate, feet, body, polygon, facing, owner=None, facing_confirmed=True,
-             expected=_ANY_PROFILE, input_gamma=1.):
+             expected=_ANY_PROFILE, input_gamma=1., poses=None, pose_keys=None, pose_frame_counts=None, skill_sequences=None):
         """Validate and atomically publish a complete calibration from one capture."""
         if (not isinstance(frame, np.ndarray) or frame.dtype != np.uint8 or frame.ndim != 3 or frame.shape[2] != 3
                 or facing not in ('left', 'right') or input_gamma not in (1., _DIM_NAME_GAMMA)):
@@ -189,6 +248,8 @@ class StandaloneRoleAssets:
             tag = frame[ny:ny + nh, nx:nx + nw]
             if NameplateIdentity(tag).gray is None:
                 return False
+            if owner and not facing_confirmed and input_gamma == 1.:
+                tag = _clear_nameplate_glare(tag)
             char = frame[by:by + bh, bx:bx + bw]
             (x, y, w, h), mask, points = polygon_mask([[int(a) - bx, int(b) - by] for a, b in polygon], char.shape)
             feature = char[y:y + h, x:x + w]
@@ -215,6 +276,32 @@ class StandaloneRoleAssets:
                         facing_confirmed=bool(facing_confirmed), created_at=time.time(), input_gamma=input_gamma)
             images = dict(zip(_REQUIRED_IMAGES, (tag, char, right, left, mr, ml), strict=True))
             images['player_hat.png'] = right
+            if poses:
+                data['pose_keys'] = dict(pose_keys or {})
+                data['pose_frame_counts'] = dict(pose_frame_counts or {})
+                data['pose_templates'] = []
+                data['pose_variants'] = []
+                for label, crops in poses.items():
+                    if label not in ('walk_left', 'walk_right', 'jump', 'attack', 'group_attack'):
+                        return False
+                    if not 1 <= len(crops) <= (8 if label in ('attack', 'group_attack') else 3):
+                        return False
+                    for i, crop in enumerate(crops):
+                        suffix = f'_{i+1}' if i else ''
+                        filename = f'pose_{label}{suffix}.png'
+                        images[filename] = cv2.LUT(crop, _DIM_NAME_TABLE) if input_gamma != 1. else crop
+                        data['pose_variants' if i else 'pose_templates'].append(filename)
+            if skill_sequences:
+                data['skill_sequences'] = {}
+                for label, crops in skill_sequences.items():
+                    if label not in ('attack', 'group_attack') or len(crops) > 12:
+                        return False
+                    names = []
+                    for i, crop in enumerate(crops, 1):
+                        name = f'skill_{label}_{i:02d}.png'
+                        images[name] = crop
+                        names.append(name)
+                    data['skill_sequences'][label] = names
             with _WRITE_LOCK:
                 if expected is not _ANY_PROFILE and self.active()[0] != expected:
                     return False
