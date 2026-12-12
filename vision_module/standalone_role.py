@@ -1717,16 +1717,18 @@ class StandaloneRoleTracker:
             detector, frame if visual_frame is None else visual_frame, feet, now,
             facing_confirmed, direction, walk_sample, walk_blocker)
         nameplate_box = None
+        evidence = ((packet.get("nameplate_diagnostics") or {}).get("selected") or {}).get("evidence") or {}
         source = packet.get("detector_source", "")
         if part is not None and "nametag" in source:
             self.last_named = now
             _, pixels, _, offset_x, offset_y = part
             height, width = pixels.shape[:2]
             nameplate_box = (round(feet[0] - width / 2 + offset_x), round(feet[1] - offset_y), width, height)
+            if source == "nametag_text" and evidence.get("visible_plate") and evidence.get("strong_glyph"):
+                nameplate_box = tuple(evidence["visible_plate"])
             x, y, w, h = nameplate_box
             if x < 0 or y < 0 or x + w > frame.shape[1] or y + h > frame.shape[0]:
                 nameplate_box = None
-        evidence = ((packet.get("nameplate_diagnostics") or {}).get("selected") or {}).get("evidence") or {}
         feature = (packet.get("feature_identity") or {}).get("candidate") or {}
         score = evidence.get("glyph_score") if nameplate_box else feature.get("score")
         return RoleObservation(bbox=self.last_box, last_bbox=self.last_box, feet=feet, nameplate_box=nameplate_box,

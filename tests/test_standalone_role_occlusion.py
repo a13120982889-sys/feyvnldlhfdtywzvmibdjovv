@@ -65,6 +65,17 @@ class StandaloneRoleOcclusionTests(TestCase):
             packet["prior"].update(self.world_prior)
         return frame, packet
 
+    def test_verified_edge_name_keeps_visible_box_and_calibrated_feet(self):
+        plate = np.zeros((13, 52, 3), np.uint8)
+        self.detector.player_parts = [('nametag_full', plate, plate[..., 0], 0, -3)]
+        evidence = dict(strong_glyph=True, complete=True, visible_plate=[314, 142, 46, 13], glyph_score=.94)
+        self.packet.update(feet=(340, 139), player_bbox=(318, 75, 44, 64), detector_source='nametag_text',
+                           nameplate_diagnostics={'selected': {'evidence': evidence}})
+        observed = self.tracker.update(self.frame, 10., map_id="1")
+        self.assertEqual(observed.nameplate_box, (314, 142, 46, 13))
+        self.assertEqual(observed.feet, (340, 139))
+        self.assertEqual(observed.score, .94)
+
     def _seed_world_screen_observation(self, *, stationary=False, prior_changes=None):
         maps = {map_id: {"map_id": int(map_id)} for map_id in ("1", "2")}
         self.tracker.geometry = SimpleNamespace(get=maps.get, close=Mock())

@@ -192,14 +192,15 @@ def scan_verified_name(frame, identity, part, roi, score_filter=None, allow_part
                              origin=(x+point[0]-identity.rect[0],y+point[1]-identity.rect[1]))
     for nx,ny,score in identity.peaks(gray,score_filter=filter_scores,diagnostics=diagnostics):
         nx,ny = x+nx,y+ny
-        if nx<0 or ny<0 or nx+tw>fw or ny+th>fh:
+        evidence = identity.assess_at(frame, nx, ny, allow_partial=allow_partial)
+        # Keep the original template origin for the calibrated foot offset.
+        feet = (round(nx+tw/2-off_x), round(ny+off_y))
+        if evidence is None or not (0 <= feet[0] < fw and 0 <= feet[1] < fh):
             if diagnostics:diagnostics.note('verification','candidate_outside_frame',origin=(nx,ny))
             continue
-        evidence=identity.assess(frame[ny:ny+th,nx:nx+tw],allow_partial=allow_partial)
         complete=evidence['complete']
         # Weak original-size proposals require the NEW strong structure path.
         accepted=evidence['accepted'] and (score>=.68 or evidence['strong_glyph'])
-        feet=(round(nx+tw/2-off_x),round(ny+off_y))
         if diagnostics:diagnostics.note('verification','glyph_verified' if accepted else 'glyph_rejected',
                                        origin=(nx,ny),feet=feet,nomination_score=float(score),evidence=evidence)
         if accepted:

@@ -116,6 +116,31 @@ class NameplateIdentity:
         x,y,w,h=self.rect
         crop=patch[y:y+h,x:x+w]
         if crop.shape[:2]!=self.gray.shape or crop.ndim!=3:return result
+        return self._assess_glyph(crop, allow_partial)
+
+    def assess_at(self, frame, nx, ny, allow_partial=False):
+        """Allow horizontal plate trim only when the entire glyph region is visible."""
+        fh, fw = frame.shape[:2]
+        th, tw = self.template_shape
+        if ny < 0 or ny + th > fh:
+            return None
+        if nx >= 0 and nx + tw <= fw:
+            return self.assess(frame[ny:ny+th, nx:nx+tw], allow_partial=allow_partial)
+        if self.gray is None or frame.ndim != 3:
+            return None
+        gx, gy, gw, gh = self.rect
+        left, top = nx + gx, ny + gy
+        if left < 0 or left + gw > fw:
+            return None
+        # No synthetic pixels, half-name matches or grey-only matches at the edge.
+        proof = self._assess_glyph(frame[top:top+gh, left:left+gw], allow_partial=False)
+        if not proof['strong_glyph']:
+            return dict(proof, accepted=False, complete=False, reason='edge_glyph_unverified')
+        x1, x2 = max(0, nx), min(fw, nx + tw)
+        return dict(proof, visible_plate=(x1, ny, x2-x1, th))
+
+    def _assess_glyph(self, crop, allow_partial):
+        w = self.gray.shape[1]
         gray=cv2.cvtColor(crop,cv2.COLOR_BGR2GRAY)
         observed=self.observed_ink(crop)
         overlap=float(observed[self.white].mean())

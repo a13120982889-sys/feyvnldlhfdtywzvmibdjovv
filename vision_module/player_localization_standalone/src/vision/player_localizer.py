@@ -1148,8 +1148,14 @@ class PlayerLocalizer:
                 # foot to int loses that bit; check both valid raster origins.
                 checks=[];identity_cache[key]=False
                 for xx in (nx,nx+1):
-                    if xx<0 or ny<0 or xx+tw>fw or ny+th>fh:continue
-                    check=name_identity.assess(bgr_frame[ny:ny+th,xx:xx+tw],allow_partial=partial)
+                    if ny < 0 or ny + th > fh:
+                        continue
+                    if xx < 0 or xx + tw > fw:
+                        check = name_identity.assess_at(bgr_frame, xx, ny, allow_partial=partial)
+                        if check is None:
+                            continue
+                    else:
+                        check = name_identity.assess(bgr_frame[ny:ny+th, xx:xx+tw], allow_partial=partial)
                     checks.append(dict(origin=(xx,ny),evidence=check))
                     if check['accepted']:
                         identity_cache[key]=True
@@ -1323,14 +1329,17 @@ class PlayerLocalizer:
                 diagnostics=self._name_diagnostics,candidate_evidence=evidence_by_origin)
             self.player_stage_timings.add('nameplate',name_started)
             for pfx,pfy,score,complete,nx,ny in candidates:
-                patch = bgr_frame[ny:ny+th,nx:nx+tw]
                 evidence=evidence_by_origin.get((nx,ny),{})
+                # Align the colour reference with the visible part, including at x < 0.
+                left, right = max(0, nx), min(fw, nx+tw)
+                patch = bgr_frame[ny:ny+th, left:right]
+                reference = tpl_bgr[:, left-nx:right-nx]
                 glyph_evidence_by_feet[(pfx,pfy)]=evidence
                 if not complete and not _name_identity_ok(pfx,pfy):
                     self._name_diagnostics.note('identity','partial_identity_rejected',feet=(pfx,pfy))
                     continue
                 color_evidence={}
-                color_ok=_check_color_profile(patch,tpl_bgr,evidence=color_evidence)
+                color_ok=_check_color_profile(patch,reference,evidence=color_evidence)
                 if not color_ok:
                     # Translucent plates can change tint with the scenery. Require
                     # agreement across the complete name and all three glyph sections.
