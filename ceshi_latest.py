@@ -14336,7 +14336,7 @@ class App:
 
         ★ 同类冷却只决定"打不打印"，不改任何游戏逻辑（加血/加蓝/打怪完全不受影响）。
         """
-        if msg.startswith(("[打怪诊断] 定位投影取证 ", "[打怪诊断] 群攻取证 ")):
+        if msg.startswith(("[名牌诊断] ", "[打怪诊断] 定位投影取证 ", "[打怪诊断] 群攻取证 ")):
             # Detailed captures are already rate-limited. Keep them off the Tk log view.
             logger.info(msg)
             return
@@ -21720,6 +21720,25 @@ def _guard_console(msg):
         pass
 
 
+def _install_role_diagnostic_log():
+    from logging.handlers import RotatingFileHandler
+
+    path = Path(APP_DIR) / "logs" / "nameplate-diagnostics.log"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(path, maxBytes=4 * 1024 * 1024, backupCount=2,
+                                      encoding="utf-8", delay=True)
+    except OSError as exc:
+        logger.warning("无法启用名牌诊断文件：%s", exc)
+        return
+    handler.addFilter(lambda record: record.getMessage().startswith((
+        "[名牌诊断] ", "[视觉重搜] ", "[小地图黄点诊断] ",
+        "[打怪诊断] 定位复盘 ", "[打怪诊断] 定位投影取证 ",
+    )))
+    handler.setFormatter(logging.Formatter("%(asctime)s - %(message)s"))
+    logger.addHandler(handler)
+
+
 def main():
     # 2026-10-14（用户要求）：启动时自动要管理员权限；已提权则本实例退出
     try:
@@ -21738,6 +21757,7 @@ def main():
         _warn_already_running()
         sys.exit(0)
 
+    _install_role_diagnostic_log()
     kami_result = start_kami_auth()
     if not kami_result or not kami_result.get('success'):
         sys.exit(0)

@@ -1,3 +1,4 @@
+import json
 from concurrent.futures import Future
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,11 +10,96 @@ from unittest.mock import Mock, patch
 import cv2
 import numpy as np
 
-from vision_module.standalone_role import StandaloneRoleTracker
+from vision_module.standalone_role import RoleEstimateDiagnostic, StandaloneRoleTracker
 from vision_module.vision_panel import VisionPanel
 from vision_module.player_localization_standalone.src.vision.player_localizer import PlayerLocalizer
 from vision_module.player_localization_standalone.src.vision.template_resolution import TemplateSources
 from vision_module.player_localization_standalone.src.vision.tracker import MinimapTracker
+
+
+class NameplateDiagnosticLoggingTests(TestCase):
+    def setUp(self):
+        self.logs = []
+        self.tracker = StandaloneRoleTracker(None, logger=self.logs.append)
+        self.addCleanup(self.tracker.close)
+
+    def _capture(self, at, status, *, source="nametag_text", blocker=None, events=()):
+        observed = status == "confirmed"
+        report = {
+            "found": observed,
+            "observed": observed,
+            "source": source,
+            "selected": {"source": source, "feet": [180, 145]} if observed else None,
+            "counts": {event["reason"]: 1 for event in events},
+            "events": list(events),
+            "continuity": list(events),
+            "frame_at": at,
+        }
+        estimate = None
+        if blocker:
+            estimate = RoleEstimateDiagnostic(
+                "short_window_expired", stationary_blocker=blocker,
+            )
+        self.tracker._log_nameplate_diagnostic(
+            at, {"nameplate_diagnostics": report},
+            map_id="010004134", stream_epoch=4, status=status, estimate=estimate,
+        )
+
+    def _trace(self, index):
+        head, raw = self.logs[index].split(" trace=", 1)
+        self.assertIn("[名牌诊断]", head)
+        self.assertIn("map=010004134", head)
+        self.assertIn("capture_epoch=4", head)
+        return head, json.loads(raw)
+
+    def test_loss_recovery_and_sustained_loss_samples_use_current_capture(self):
+        miss = {"stage": "feature", "reason": "feature_continuity_no_match",
+                "best_score": .64, "best_eligible_score": .64, "threshold": .68}
+        self._capture(10., "confirmed")
+        self._capture(10.2, "confirmed")
+        self.assertEqual(self.logs, [])
+
+        self._capture(10.3, "lost", source="none", blocker="minimap_motion_unverified", events=[miss])
+        self._capture(10.6, "lost", source="none", blocker="minimap_motion_unverified", events=[miss])
+        self.assertEqual(len(self.logs), 1)
+        loss, trace = self._trace(0)
+        self.assertIn("event=transition", loss)
+        self.assertIn("tracker_status=lost", loss)
+        self.assertIn("capture_mono_s=10.300000", loss)
+        self.assertEqual(trace["events"], [miss])
+        self.assertEqual(trace["estimate_reason"], "short_window_expired")
+        self.assertEqual(trace["stationary_blocker"], "minimap_motion_unverified")
+
+        lower_score = {**miss, "best_score": .59, "best_eligible_score": None}
+        self._capture(11.4, "lost", source="none", blocker="minimap_motion_unverified", events=[lower_score])
+        heartbeat, trace = self._trace(1)
+        self.assertIn("event=sample", heartbeat)
+        self.assertIn("capture_mono_s=11.400000", heartbeat)
+        self.assertEqual(trace["events"], [lower_score])
+        self.assertEqual(trace["continuity"], [lower_score])
+
+        self._capture(11.45, "confirmed")
+        recovered, trace = self._trace(2)
+        self.assertIn("event=transition", recovered)
+        self.assertIn("tracker_status=confirmed", recovered)
+        self.assertEqual(trace["selected"]["source"], "nametag_text")
+        self.assertEqual(trace["events"], [])
+        self._capture(12.7, "confirmed")
+        self.assertEqual(len(self.logs), 3)
+
+    def test_healthy_feature_continuation_records_the_selected_source_and_score(self):
+        self._capture(10., "confirmed")
+        accepted = {"stage": "feature", "reason": "feature_continuity_accepted",
+                    "score": .73, "threshold": .68}
+        self._capture(10.2, "confirmed", source="two_stage_continuity_right", events=[accepted])
+        self._capture(10.3, "confirmed", source="two_stage_continuity_right", events=[accepted])
+        self.assertEqual(len(self.logs), 1)
+        head, trace = self._trace(0)
+        self.assertIn("event=continuity", head)
+        self.assertIn("tracker_status=confirmed", head)
+        self.assertEqual(trace["selected"]["source"], "two_stage_continuity_right")
+        self.assertEqual(trace["events"], [accepted])
+        self.assertEqual(trace["continuity"], [accepted])
 
 
 class StandaloneRoleIntegrationTests(TestCase):

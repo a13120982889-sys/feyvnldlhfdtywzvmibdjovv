@@ -1,5 +1,8 @@
 import ast
 import json
+import logging
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from contextlib import redirect_stdout
 from dataclasses import dataclass
 from io import StringIO
@@ -37,8 +40,8 @@ class CombatLoggingTests(unittest.TestCase):
         entries = [call.args[0] for call in instance._log_ui.call_args_list]
         self.assertCountEqual(entries, [(777, message), (938, message)])
         self.assertIn(".777] ", instance._format_log_entry((777, message)))
-        for diagnostic in ("定位投影取证", "群攻取证"):
-            trace = f'[打怪诊断] {diagnostic} frame=1274 trace={{"samples":[0,1]}}'
+        for diagnostic in ("[打怪诊断] 定位投影取证", "[打怪诊断] 群攻取证", "[名牌诊断]"):
+            trace = f'{diagnostic} frame=1274 trace={{"samples":[0,1]}}'
             instance._log_ui.reset_mock()
             namespace["logger"].reset_mock()
             with redirect_stdout(StringIO()) as stdout:
@@ -46,6 +49,27 @@ class CombatLoggingTests(unittest.TestCase):
             namespace["logger"].info.assert_called_once_with(trace)
             instance._log_ui.assert_not_called()
             self.assertEqual(stdout.getvalue(), "")
+
+    def test_role_diagnostics_are_saved_with_loss_episodes(self):
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8-sig"))
+        install = next(node for node in tree.body if getattr(node, "name", None) == "_install_role_diagnostic_log")
+        with TemporaryDirectory() as temp:
+            logger = logging.Logger("role-diagnostics-test")
+            namespace = {"Path": Path, "APP_DIR": temp, "logger": logger, "logging": logging}
+            exec(compile(ast.Module(body=[install], type_ignores=[]), str(SOURCE), "exec"), namespace)
+            namespace["_install_role_diagnostic_log"]()
+            lines = ("[名牌诊断] tracker_status=lost trace={}",
+                     "[打怪诊断] 定位复盘 event=lost_start episode_id=82",
+                     "[打怪诊断] 定位复盘 event=lost_end episode_id=82 duration_ms=850")
+            try:
+                for line in lines:
+                    logger.info(line)
+                logger.info("unrelated line")
+            finally:
+                for handler in logger.handlers:
+                    handler.close()
+            text = (Path(temp) / "logs" / "nameplate-diagnostics.log").read_text(encoding="utf-8")
+            self.assertEqual([row.split(" - ", 1)[1] for row in text.splitlines()], list(lines))
 
     def test_logs_cast_and_role_transitions_separately(self):
         sim = Simulation(4112)

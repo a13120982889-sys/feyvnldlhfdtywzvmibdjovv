@@ -204,6 +204,7 @@ class StandaloneRoleTracker:
         self._facing_log_suppressed = {}
         self._projection_history = deque(maxlen=32)
         self._confirmed_projection_sample = None
+        self._nameplate_log_state = self._nameplate_log_sample = None
         self._stationary_world_anchor = self._settling_world_anchor = None
         self._stationary_anchor_clear_reason = None
         self._stationary_anchor_clear_at = None
@@ -1364,6 +1365,49 @@ class StandaloneRoleTracker:
             return estimate(world_blocker or stationary_blocker, lost_stationary_owner=lost_owner)
         return short_estimate()
 
+    def _log_nameplate_diagnostic(self, now, packet, *, map_id, stream_epoch, status,
+                                  prediction_source='', estimate=None):
+        report = packet.get("nameplate_diagnostics")
+        if not report:
+            return
+        state = (self.scope_generation, map_id, stream_epoch, status)
+        previous = self._nameplate_log_state
+        self._nameplate_log_state = state
+        changed = state != previous
+        source = packet.get("detector_source") or report.get("source") or "none"
+        if changed and (status != "confirmed" or (previous and previous[-1] != "confirmed")):
+            event = "transition"
+        elif source.startswith("two_stage_continuity_"):
+            event = "continuity"
+        elif status != "confirmed":
+            event = "sample"
+        else:
+            return
+        reason = estimate.reason if estimate is not None else None
+        attempts = tuple((row["reason"], row.get("blocker"))
+                         for row in report.get("continuity", ()))
+        signature = source, reason, attempts
+        last = self._nameplate_log_sample
+        if not changed and last is not None:
+            last_at, last_signature = last
+            interval = 1. if signature == last_signature else .25
+            if now - last_at < interval:
+                return
+        trace = dict(report, detector_source=source, prediction_source=prediction_source or None,
+                     estimate_reason=reason)
+        if estimate is not None:
+            trace.update(world_blocker=estimate.world_blocker or None,
+                         stationary_blocker=estimate.stationary_blocker or None,
+                         lock_age_s=estimate.lock_age_s,
+                         anchor_clear_reason=(estimate.stationarity_trace or {}).get("anchor_clear_reason"))
+        try:
+            details = json.dumps(trace, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        except (TypeError, ValueError):
+            details = json.dumps(dict(detector_source=source, estimate_reason=reason, trace_error="serialization"))
+        self._nameplate_log_sample = now, signature
+        self.log(f"[名牌诊断] event={event} map={map_id or '-'} capture_epoch={stream_epoch if stream_epoch is not None else '-'}"
+                 f" capture_mono_s={now:.6f} tracker_status={status} trace={details}")
+
     def update(self, frame, now, *, map_id=None, proposals=(), minimap_box=None, direction=0, stream_epoch=None,
                stationary_symmetric_combat=False, stationary_directional_combat=False, confirmed_map_id=None,
                movement_active=False):
@@ -1502,7 +1546,10 @@ class StandaloneRoleTracker:
                        minimap_world_sample=(now, *minimap_world) if minimap_world is not None else None)
         if packet.get("conflicted") or (prior.get("conflicted") and not packet.get("observed")):
             self._clear_position(now=now, reason="identity_conflict")
-            return RoleObservation(**options, estimate_diagnostic=RoleEstimateDiagnostic("identity_conflict"))
+            diagnostic = RoleEstimateDiagnostic("identity_conflict")
+            self._log_nameplate_diagnostic(now, packet, map_id=map_id, stream_epoch=stream_epoch,
+                                          status="lost", estimate=diagnostic)
+            return RoleObservation(**options, estimate_diagnostic=diagnostic)
         bbox, feet = packet.get("player_bbox"), packet.get("feet")
         visually_confirmed = (packet.get("name_loaded") and packet.get("observed") and bbox is not None
                               and feet is not None and detector.player_localization_is_fresh())
@@ -1553,7 +1600,13 @@ class StandaloneRoleTracker:
                 options["minimap_world_sample"] = None
             elif occluded.get("certified_stationary_world"):
                 options["minimap_world_sample"] = (now, *context["world"])
+            estimated = occluded.get("last_bbox") is not None or occlusion_diagnostic.reason == "actor_flow_hold"
+            self._log_nameplate_diagnostic(now, packet, map_id=map_id, stream_epoch=stream_epoch,
+                                          status="estimated" if estimated else "lost",
+                                          prediction_source=occluded.get("prediction_source", ""),
+                                          estimate=occlusion_diagnostic)
             return RoleObservation(**occluded, **options)
+        self._log_nameplate_diagnostic(now, packet, map_id=map_id, stream_epoch=stream_epoch, status="confirmed")
         self.last_box = tuple(bbox)
         self.last_lock = now
         self._projection_drift_sample = None

@@ -212,20 +212,25 @@ class AnchoredFeatureContinuationTests(TestCase):
         guard.anchor_strong = False
         self._detect_without_name()
         self.assertFalse(self.detector.last_nameplate_diagnostics['observed'])
-        self._diagnostic('feature_continuity_untrusted')
+        self.assertEqual(self._diagnostic('feature_continuity_untrusted')['blocker'], 'anchor_not_strong')
         guard.anchor_strong = True
         self.camera['estimated'] = False
         self._detect_without_name()
         self.assertFalse(self.detector.last_nameplate_diagnostics['observed'])
         self._diagnostic('feature_requires_identity_anchor')
+        self.assertEqual(self._diagnostic('feature_continuity_untrusted')['blocker'], 'camera_untrusted')
 
     def test_requires_the_current_map_basis_and_camera_epoch(self):
         self._paint_feature(.76)
-        for key, changed in (('map_id', 2), ('world_basis', ('different', 1)), ('camera_epoch', 8)):
+        for key, changed, blocker in (
+            ('map_id', 2, 'anchor_map_mismatch'),
+            ('world_basis', ('different', 1), 'anchor_basis_mismatch'),
+            ('camera_epoch', 8, 'anchor_epoch_mismatch'),
+        ):
             with self.subTest(key=key), patch.dict(self.context, {key: changed}):
                 self._detect_without_name()
                 self.assertFalse(self.detector.last_nameplate_diagnostics['observed'])
-                self._diagnostic('feature_continuity_untrusted')
+                self.assertEqual(self._diagnostic('feature_continuity_untrusted')['blocker'], blocker)
 
     def test_candidate_outside_the_anchored_window_is_not_a_visual_observation(self):
         self._paint_feature(.76, offset=(20, 0))
@@ -234,6 +239,7 @@ class AnchoredFeatureContinuationTests(TestCase):
         miss = self._diagnostic('feature_continuity_no_match')
         self.assertAlmostEqual(miss['best_score'], .76)
         self.assertIsNone(miss['best_eligible_score'])
+        self.assertEqual(miss['outside_tolerance'], 1)
 
     def test_incorrect_feature_colour_is_not_a_visual_observation(self):
         self._paint_feature(.76, wrong_colour=True)
@@ -242,6 +248,18 @@ class AnchoredFeatureContinuationTests(TestCase):
         miss = self._diagnostic('feature_continuity_no_match')
         self.assertAlmostEqual(miss['best_score'], .76)
         self.assertIsNone(miss['best_eligible_score'])
+        self.assertEqual(miss['color_rejected'], 1)
+
+    def test_spatially_rejected_feature_is_reported_with_its_raw_score(self):
+        self._paint_feature(.76)
+        with patch.object(self.detector, '_player_vote_accepted', return_value=False):
+            self._detect_without_name()
+
+        self.assertFalse(self.detector.last_nameplate_diagnostics['observed'])
+        miss = self._diagnostic('feature_continuity_no_match')
+        self.assertAlmostEqual(miss['best_score'], .76)
+        self.assertIsNone(miss['best_eligible_score'])
+        self.assertEqual(miss['spatial_rejected'], 1)
 
     def test_similar_scores_from_two_local_players_are_ambiguous(self):
         self._paint_feature(.78, offset=(-9, 0))
@@ -264,7 +282,9 @@ class AnchoredFeatureContinuationTests(TestCase):
         with patch.object(self.detector.feature_identity, 'balanced_motion_conflict', return_value=True):
             self._detect_without_name()
         self.assertFalse(self.detector.last_nameplate_diagnostics['observed'])
-        self.assertIsNone(self._diagnostic('feature_continuity_no_match')['best_eligible_score'])
+        miss = self._diagnostic('feature_continuity_no_match')
+        self.assertIsNone(miss['best_eligible_score'])
+        self.assertEqual(miss['motion_rejected'], 1)
 
     def test_stricter_configured_threshold_still_applies(self):
         self._paint_feature(.70)

@@ -1188,7 +1188,7 @@ class MinimapTracker:
         # 不能缓存固定默认框；默认框落在内部纹理上会持续污染世界坐标。
         return None
 
-    def detect(self, full_game_frame: np.ndarray, *, verified_inner_box=None) -> TrackerResult:
+    def detect(self, full_game_frame: np.ndarray, *, verified_inner_box=None, geometry_only=False) -> TrackerResult:
         """
         处理单帧游戏画面，提取角色位置及小地图状态。
         """
@@ -1306,7 +1306,7 @@ class MinimapTracker:
                               box_confirmations=self._auto_box_stable_confirmations,
                               box_background_misses=self._auto_box_background_misses)
 
-        if inner_map.size == 0:
+        if inner_map.size == 0 or geometry_only:
             return res
 
         # 3. 原始左上角黄点算法：HSV -> 连通域 -> 颜色/形状综合评分。

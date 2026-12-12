@@ -702,14 +702,24 @@ class PlayerLocalizer:
     def _uses_camera_prior(self):
         return (getattr(self, 'attack_config', None) or {}).get('player_localization_mode', 'legacy') == 'world_camera'
 
-    def _has_trusted_identity_anchor(self, context, now):
+    def _identity_anchor_blocker(self, context, now):
         guard = self._minimap_player_guard
-        anchor = guard.anchor
-        return (PlayerCameraPrior.fresh(context, now)
-                and not guard.uncertain and guard.anchor_strong and anchor is not None
-                and anchor[2] == context.get('map_id')
-                and guard.anchor_basis == context.get('world_basis')
-                and guard.anchor_epoch == context.get('camera_epoch', 0))
+        if not PlayerCameraPrior.fresh(context, now):
+            return 'world_context_stale'
+        if guard.uncertain:
+            return 'anchor_uncertain'
+        if not guard.anchor_strong or guard.anchor is None:
+            return 'anchor_not_strong'
+        if guard.anchor[2] != context.get('map_id'):
+            return 'anchor_map_mismatch'
+        if guard.anchor_basis != context.get('world_basis'):
+            return 'anchor_basis_mismatch'
+        if guard.anchor_epoch != context.get('camera_epoch', 0):
+            return 'anchor_epoch_mismatch'
+        return None
+
+    def _has_trusted_identity_anchor(self, context, now):
+        return self._identity_anchor_blocker(context, now) is None
 
 
     def _player_vote_accepted(self, screen, context, now, width):
@@ -1622,24 +1632,42 @@ class PlayerLocalizer:
             self.player_stage_timings.add('nameplate',started)
             return votes
 
+        def _feature_camera_blocker(now):
+            if force_reacquire:
+                return 'visual_reacquire_requested'
+            if self._minimap_player_guard.uncertain:
+                return 'anchor_uncertain'
+            if not trusted_camera:
+                return 'camera_untrusted'
+            if not camera_packet.get('anchored'):
+                return 'camera_not_anchored'
+            if camera_packet.get('conflicted'):
+                return 'camera_conflicted'
+            return self._identity_anchor_blocker(context, now)
+
         def _continue_feature(rx1, ry1, rx2, ry2):
             # A continuation of an established identity, NEVER a costume-only
             # bootstrap/recovery. Even a .99 generic hat cannot identify its owner.
-            if not (has_text_identity and features_enabled and self.enable_two_stage_feature
-                    and self.two_stage_profile and trusted_camera):
-                if has_text_identity and features_enabled and self.two_stage_profile and not trusted_camera:
-                    self._name_diagnostics.note('feature','feature_requires_identity_anchor',
-                        reason_detail='A shared costume cannot bootstrap identity without readable saved glyphs.')
+            if not camera_text_mode:
+                return []
+            if not (features_enabled and self.enable_two_stage_feature and self.two_stage_profile):
+                blocker = 'feature_disabled' if not (features_enabled and self.enable_two_stage_feature) else 'feature_profile_missing'
+                self._name_diagnostics.note('feature', 'feature_continuity_skipped', blocker=blocker)
                 return []
             now = time.perf_counter()
-            if (not self._has_trusted_identity_anchor(context, now)
-                    or not camera_packet.get('anchored') or camera_packet.get('conflicted')):
-                self._name_diagnostics.note('feature', 'feature_continuity_untrusted')
+            if not trusted_camera:
+                self._name_diagnostics.note('feature', 'feature_requires_identity_anchor',
+                    reason_detail='A shared costume cannot bootstrap identity without readable saved glyphs.')
+            blocker = _feature_camera_blocker(now)
+            if blocker is not None:
+                self._name_diagnostics.note('feature', 'feature_continuity_untrusted', blocker=blocker)
                 return []
             px0, py0 = camera_packet['screen']
             tolerance = tuple(min(24., max(12., 3*float(s))) for s in camera_packet['sigma'])
             threshold = max(.68, self.player_feature_threshold)
             best_score = None
+            rejected = dict(outside_tolerance=0, motion_rejected=0, ui_excluded=0,
+                            spatial_rejected=0, color_rejected=0)
             candidates = []
             profile = self.two_stage_profile
             for facing, tag in (('right', 'r'), ('left', 'l')):
@@ -1661,11 +1689,18 @@ class PlayerLocalizer:
                     px = round(fx+tw/2+(-dx if facing=='right' else dx))
                     py = round(fy+th+profile['offset_from_feet_y'])
                     px,py=self.feature_identity.feature_feet((fx,fy,tw,th),facing,(px,py))
-                    if (abs(px-px0) <= tolerance[0] and abs(py-py0) <= tolerance[1]
-                            and not (self.feature_identity.policy=='balanced' and self.feature_identity.balanced_motion_conflict((px,py),context,now))
-                            and not self._point_excluded(px,py,'player')
-                            and self._player_vote_accepted((px,py),context,now,fw)
-                            and _check_feature_color(bgr_frame[fy:fy+th,fx:fx+tw],mask)):
+                    if abs(px-px0) > tolerance[0] or abs(py-py0) > tolerance[1]:
+                        rejected['outside_tolerance'] += 1
+                    elif (self.feature_identity.policy == 'balanced'
+                          and self.feature_identity.balanced_motion_conflict((px, py), context, now)):
+                        rejected['motion_rejected'] += 1
+                    elif self._point_excluded(px, py, 'player'):
+                        rejected['ui_excluded'] += 1
+                    elif not self._player_vote_accepted((px, py), context, now, fw):
+                        rejected['spatial_rejected'] += 1
+                    elif not _check_feature_color(bgr_frame[fy:fy+th, fx:fx+tw], mask):
+                        rejected['color_rejected'] += 1
+                    else:
                         candidates.append((px,py,float(score),(fx,fy,tw,th),facing))
                     cv2.rectangle(working,(max(0,loc[0]-8),max(0,loc[1]-8)),
                                   (loc[0]+8,loc[1]+8),-1,-1)
@@ -1674,12 +1709,14 @@ class PlayerLocalizer:
                 if not any(abs(candidate[0]-c[0])<=8 and abs(candidate[1]-c[1])<=8 for c in unique):
                     unique.append(candidate)
             if not unique or unique[0][2] < threshold:
-                self._name_diagnostics.note('feature','feature_continuity_no_match',threshold=threshold,
-                    best_score=best_score,best_eligible_score=unique[0][2] if unique else None)
+                self._name_diagnostics.note('feature', 'feature_continuity_no_match', threshold=threshold,
+                    best_score=best_score, best_eligible_score=unique[0][2] if unique else None,
+                    expected=(px0, py0), tolerance=tolerance, search_bounds=(rx1, ry1, rx2, ry2), **rejected)
                 return []
             if len(unique)>1 and unique[0][2]-unique[1][2] < .05:
-                self._name_diagnostics.note('feature','feature_continuity_ambiguous',
-                    candidates=[dict(feet=c[:2],score=c[2]) for c in unique[:3]])
+                self._name_diagnostics.note('feature', 'feature_continuity_ambiguous',
+                    candidates=[dict(feet=c[:2], score=c[2]) for c in unique[:3]],
+                    margin=unique[0][2]-unique[1][2], minimum_margin=.05, threshold=threshold)
                 return []
             px,py,score,box,facing = unique[0]
             continuity_features[(px,py)] = box
@@ -1758,6 +1795,8 @@ class PlayerLocalizer:
                 self._name_diagnostics.note('search','bootstrap_search_offloaded',roi=prior_roi)
                 self._name_diagnostics.note('feature','feature_requires_identity_anchor',
                     reason_detail='Background proposals are not identity; waiting for current-frame name/feature evidence.')
+                self._name_diagnostics.note('feature', 'feature_continuity_untrusted',
+                    blocker=_feature_camera_blocker(now_t))
                 votes=[]
             else:
                 bounds = (min_x, min_y, max_x, max_y)
