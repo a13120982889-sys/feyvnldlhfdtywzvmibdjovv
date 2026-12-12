@@ -146,7 +146,7 @@ class DirectionalSingleTapTimingTest(unittest.TestCase):
         self.assertAlmostEqual(self.bot._smart_burst_tap_end, 43.0)
         self.assertAlmostEqual(self.bot._smart_tap_t, 43.60)
 
-    def test_keeps_jump_and_rejected_tap_budgets(self):
+    def test_rejected_tap_preserves_the_accepted_jump_budget(self):
         self.bot.normal_attack_interval = (.35, .50)
         self.bot.attack_pattern = "jump"
         self.bot._jump_attack_steps.return_value = .30
@@ -157,9 +157,9 @@ class DirectionalSingleTapTimingTest(unittest.TestCase):
         self.bot.attack_pattern = "normal"
         self.bot._jump_attack_steps.return_value = None
         self.controller._stand_gate.request.return_value = False
-        self.burst_start(self.bot)
-        self.assertAlmostEqual(self.bot._smart_burst_tap_end, 42.20)
-        self.assertAlmostEqual(self.bot._smart_tap_t, 42.80)
+        self.assertEqual(self.burst_start(self.bot), 0)
+        self.assertAlmostEqual(self.bot._smart_burst_tap_end, 42.50)
+        self.assertAlmostEqual(self.bot._smart_tap_t, 43.10)
         self.tap_hold.assert_not_called()
 
 

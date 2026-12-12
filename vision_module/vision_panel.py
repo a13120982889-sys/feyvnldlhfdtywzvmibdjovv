@@ -1105,6 +1105,7 @@ class VisionPanel:
         self._maple_role = None
         self.role_direction = None
         self.role_movement_active = None
+        self.role_teleport_at = None
         self._stationary_symmetric_combat_lease = None
         self._stationary_directional_combat_lease = None
         self._raffle_gate = RafflePoseGate(self._log)
@@ -1664,6 +1665,7 @@ class VisionPanel:
         lease = getattr(self, "_stationary_symmetric_combat_lease", None)
         stationary_combat = lease is not None and lease[0] <= now and time.monotonic() < lease[1]
         movement = getattr(self, "role_movement_active", None)
+        teleport = getattr(self, "role_teleport_at", None)
         tracked = self._maple_role.update(
             frame, now, map_id=self._preview_overlap_map_id(getattr(self, "frame_source", None)), proposals=proposals,
             minimap_box=self.yolo.minimap_box if detected is not None else None,
@@ -1671,6 +1673,7 @@ class VisionPanel:
             stationary_directional_combat=VisionPanel._directional_stationary_lease_active(self, now),
             confirmed_map_id=self._nearby_map[0], stream_epoch=stream_epoch,
             movement_active=callable(movement) and bool(movement()),
+            **({"teleport_at": teleport()} if callable(teleport) else {}),
             **({"direction": self.role_direction()} if callable(getattr(self, "role_direction", None)) else {}),
         )
         estimate_diagnostic = getattr(tracked, "estimate_diagnostic", None)

@@ -95,6 +95,7 @@ class VisualReacquireAnchor:
 
 
 class PlayerLocator:
+    _NO_CAPTURE = object()
     _CANVAS_RECHECK_SECONDS = 4.0
     # A weak match can reuse the last verified box, but cannot renew its lease.
     _CANVAS_RECHECK_SCORE = .77
@@ -127,7 +128,7 @@ class PlayerLocator:
         self._scaled_minimap = None
         self._next_scale_probe = float('-inf')
         self._yellow_diagnostic_at = {}
-        self._minimap_capture_epoch = None
+        self._minimap_capture_epoch = self._NO_CAPTURE
         self._verified_minimap_canvas = None
         self.screen_scale_context = render_scale_context((768,),adaptive=self.resolution_adaptive,
             correction=settings['world_screen_scale'],automatic=settings.get('world_screen_scale_auto',settings['world_screen_scale']==1.))
@@ -276,8 +277,20 @@ class PlayerLocator:
 
     def _observe_minimap(self, frame, frame_at, *, capture_epoch=None):
         if capture_epoch != self._minimap_capture_epoch:
-            self._minimap_capture_epoch = capture_epoch
+            # None is also a valid (unversioned) session. Only the first frame
+            # can use the tracker prepared by the constructor without a reset.
+            if self._minimap_capture_epoch is not self._NO_CAPTURE:
+                self.tracker = self._new_tracker(self.effective_minimap_scale, self.geometry)
+                self._scaled_minimap = None
+                self._next_scale_probe = float('-inf')
+                self._yellow_diagnostic_at.clear()
+                self.kalman.reset()
+                if self.geometry:
+                    self.kalman.set_measurement_step(self.geometry.steps[0])
+                self.context = None
+                self.detector.reset_player_tracking()
             self._verified_minimap_canvas = None
+            self._minimap_capture_epoch = capture_epoch
         if self.registered_minimap is not None and self.geometry is not None:
             registered = self.registered_minimap(frame, self.geometry.canvas_artwork)
             if registered is not None:
@@ -379,7 +392,7 @@ class PlayerLocator:
         return anchor.feet
 
     def process(self, frame, frame_at, direction=0, *, render=True, visual_frame=None, capture_epoch=None,
-                visual_reacquire_anchor=None, actor_reacquire_feet=None):
+                visual_reacquire_anchor=None, actor_reacquire_feet=None, teleport_at=0.):
         total = time.perf_counter_ns()
         self.timing.current = {}
         started = time.perf_counter_ns()
@@ -394,7 +407,7 @@ class PlayerLocator:
         self.timing.add('world_conversion', started)
         started = time.perf_counter_ns()
         self.context = dict(fresh=world is not None, world=world,
-            observed_at=frame_at, frame_at=frame_at,
+            observed_at=frame_at, frame_at=frame_at, teleport_at=teleport_at,
             map_id=geometry.map_id if geometry else 0,
             world_basis=(self.settings['profile'], self.settings['map_id'], tuple(tr.inner_box or ()), minimap_scale),
             steps=geometry.steps if geometry else (1, 1),
@@ -416,11 +429,10 @@ class PlayerLocator:
             self.kalman.set_direction(direction, timestamp=frame_at)
             filtered = self.kalman.correct_measurement(world[0], timestamp=frame_at)
             self.context.update(filtered_world=(filtered, world[1]), horizontal_moving=bool(direction))
-        rectangles = ([tr.inner_box] if tr.inner_box else []) + [
-            tuple(r) for r in self.settings.get('excluded_rois', [])]
         regions = list(self.base_exclusions) + [
-            dict(zip(('x', 'y', 'w', 'h'), r), player=True, monster=False) for r in rectangles]
-        self.detector.set_exclusion_regions(regions)
+            dict(zip(('x', 'y', 'w', 'h'), r), player=True, monster=False)
+            for r in self.settings.get('excluded_rois', [])]
+        self.detector.set_exclusion_regions(regions, minimap_box=tr.inner_box)
         self.timing.add('world_filter_context', started)
         started = time.perf_counter_ns()
         found, feet, bbox = self.detector.detect_player(frame if visual_frame is None else visual_frame)

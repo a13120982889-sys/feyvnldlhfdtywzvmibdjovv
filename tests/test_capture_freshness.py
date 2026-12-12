@@ -579,7 +579,7 @@ class CaptureConsumerTests(TestCase):
         run_capture = isolated_methods("ceshi_latest.py", "App", {"_capture_actions_ready"})["_capture_actions_ready"]
         issue = Mock(return_value="")
         bot = SimpleNamespace(set_vision=Mock(), _smart_exit=Mock(), _nav_pause_freeze=Mock(),
-                              kc=SimpleNamespace(clear_burst=Mock()), st="attack", ATTACK="attack",
+                              kc=SimpleNamespace(clear_delayed=Mock()), st="attack", ATTACK="attack",
                               CRUISE="cruise", wps=[(60, 120)], _enter_nav_horiz=Mock())
         status = Mock(return_value=("video", ""))
         app = SimpleNamespace(bot=bot, _frame_source=SimpleNamespace(capture_issue=issue),
@@ -592,7 +592,9 @@ class CaptureConsumerTests(TestCase):
         self.assertFalse(run_capture(app))
         bot.set_vision.assert_called_once_with(None)
         bot._smart_exit.assert_called_once_with(None)
-        bot.kc.clear_burst.assert_called_once()
+        bot.kc.clear_delayed.assert_called_once()
+        self.assertIsNone(bot.last)
+        self.assertIsNone(bot._smart_verified_turn)
         bot._enter_nav_horiz.assert_called_once()
         self.assertEqual(bot.st, bot.CRUISE)
         app._stop.assert_not_called()
@@ -632,3 +634,9 @@ class CaptureConsumerTests(TestCase):
         results.return_value = (*results.return_value[:-1], time.monotonic())
         run_potion(app)
         self.assertEqual([call.args[0] for call in send_key.call_args_list], ["shift", "end"])
+        app._last_hp_potion = app._last_mp_potion = 0.
+        app.log.reset_mock()
+        send_key.return_value = False
+        run_potion(app)
+        self.assertEqual((app._last_hp_potion, app._last_mp_potion), (0., 0.))
+        app.log.assert_not_called()

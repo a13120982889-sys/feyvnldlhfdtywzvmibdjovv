@@ -979,7 +979,7 @@ class StandaloneRoleTracker:
         age = now - self.last_lock
         directional = stationary_directional_combat and not stationary_symmetric_combat
         stationary_blocker = ""
-        if direction != 0:
+        if direction != 0 or movement_active:
             stationary_blocker = "movement_input"
         elif not (stationary_symmetric_combat or directional):
             stationary_blocker = "stationary_lease_unavailable"
@@ -1182,8 +1182,11 @@ class StandaloneRoleTracker:
                 and self._minimap_vertical_motion(minimap_reference, stationary_history, context.get("steps", (1., 1.))[1])):
             stationary_blocker = "minimap_vertical_motion"
 
-        if stationary_symmetric_combat and not world_blocker and stationary_blocker in (
-                "", "minimap_motion_unverified", "stationarity_unverified"):
+        # A tap without a held direction can still expose a bad yellow-dot
+        # sample. Run the rejection check, never award a stationary lease.
+        check_tap = movement_active and not direction
+        if stationary_symmetric_combat and not world_blocker and (check_tap or stationary_blocker in (
+                "", "minimap_motion_unverified", "stationarity_unverified")):
             jitter_projection = self._combat_jitter_projection(context, prior, now, native_stamp, trace, anchor)
             trace["jitter_projected_feet"] = jitter_projection
             if trace["jitter_mode"] == "awaiting_settle":
@@ -1195,7 +1198,7 @@ class StandaloneRoleTracker:
                     trace["applied_projected_feet"] = jitter_projection
                     return estimate("minimap_outlier_pending", **options, predicted_feet=jitter_projection,
                                     prediction_source="held")
-            elif in_frame(jitter_projection):
+            elif not check_tap and in_frame(jitter_projection):
                 jitter_delta = math.dist(jitter_projection, measured_feet)
                 trace["jitter_projection_delta_px"] = jitter_delta
                 if jitter_delta <= _LOST_STATIONARY_MAX_SCREEN_SHIFT:
@@ -1293,7 +1296,7 @@ class StandaloneRoleTracker:
             self._clear_stationary_anchor(world_blocker or "retain_anchor_false", include_settling=False)
         # Retain the original reference while checking a small nudge. Pending
         # positions never qualify as lost-stationary attack evidence.
-        if trace["jitter_mode"] == "awaiting_settle" and not world_blocker:
+        if not movement_active and trace["jitter_mode"] == "awaiting_settle" and not world_blocker:
             basis, reference, _, anchor_camera, anchor_feet = anchor
             self._settling_world_anchor = basis, reference, now, anchor_camera, anchor_feet
         else:
@@ -1410,7 +1413,7 @@ class StandaloneRoleTracker:
 
     def update(self, frame, now, *, map_id=None, proposals=(), minimap_box=None, direction=0, stream_epoch=None,
                stationary_symmetric_combat=False, stationary_directional_combat=False, confirmed_map_id=None,
-               movement_active=False):
+               movement_active=False, teleport_at=0.):
         profile, owner, facing_confirmed = self.assets.active()
         scope = profile, map_id, tuple(frame.shape[:2]), stream_epoch
         if scope != self.calibration_scope:
@@ -1419,6 +1422,7 @@ class StandaloneRoleTracker:
             self.calibration_scope = scope
             self.scope_generation += 1
             self.scope_started = now
+            self._teleport_at = 0.
             self.samples.clear()
             self.next_scan = now
             self.last_capture = self.last_capture_received = float("-inf")
@@ -1463,6 +1467,20 @@ class StandaloneRoleTracker:
                                        stationarity_trace=self._stationary_anchor_diagnostic()))
         self.last_capture, self.last_capture_received = now, received
         self.duplicate_captures = 0
+        # Transport acknowledgement is an invalidation signal, never proof
+        # of the destination. Do not apply a command to an older capture.
+        if (isinstance(teleport_at, (float, int)) and self.scope_started < teleport_at <= now
+                and teleport_at > self._teleport_at):
+            self._teleport_at = teleport_at
+            if self.last_lock < teleport_at:
+                self._clear_stationary_anchor("teleport_sent", now=now)
+                self._visual_reacquire_anchor = self._confirmed_projection_sample = None
+                self._projection_history.clear()
+                self._world_screen_anchor = self._last_world_projection = None
+                self._world_screen_stationary = False
+                self.motion_reference = self.last_box = None
+                self._facing_walk = None
+                self.last_facing, self.last_facing_at = "", float("-inf")
         if self._stationary_anchor_revoked:
             self._clear_stationary_anchor("movement_during_duplicate_capture")
             self._stationary_anchor_revoked = False
@@ -1505,6 +1523,8 @@ class StandaloneRoleTracker:
             if search_anchor is not None and confirmed_map_id == map_id
             and search_anchor.age_allows_reacquire(native_stamp) else {}
         )
+        if self._teleport_at:
+            search_options["teleport_at"] = self._teleport_at + self.clock_offset
         actor_reacquire_feet = self._actor_reacquire_feet(frame, now)
         if actor_reacquire_feet is not None:
             search_options["actor_reacquire_feet"] = actor_reacquire_feet
@@ -1636,7 +1656,7 @@ class StandaloneRoleTracker:
         previous_anchor = self._stationary_world_anchor
         self._settling_world_anchor = None
         keep_stationary_anchor = False
-        if not direction and context.get("horizontal_moving") is not True:
+        if not (direction or movement_active) and context.get("horizontal_moving") is not True:
             fresh = (context.get("map_id") and context.get("frame_at") == context.get("observed_at") == native_stamp
                      and context.get("horizontal_moving") is False and PlayerCameraPrior.fresh(context, native_stamp))
             basis = context.get("map_id"), context.get("world_basis")
@@ -1656,7 +1676,7 @@ class StandaloneRoleTracker:
                                             "confirmed_current_sample")
                 keep_stationary_anchor = True
         if not keep_stationary_anchor:
-            reason = "confirmed_motion" if direction or context.get("horizontal_moving") is True else "confirmed_anchor_unavailable"
+            reason = "confirmed_motion" if direction or movement_active or context.get("horizontal_moving") is True else "confirmed_anchor_unavailable"
             self._clear_stationary_anchor(reason, include_settling=False)
         walk_sample = None
         if direction not in (-1, 1):

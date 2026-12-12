@@ -445,7 +445,7 @@ class PlayerLocalizer:
         self.player_feature_threshold = val
 
 
-    def set_exclusion_regions(self, regions: Optional[List[Dict[str, Any]]]) -> None:
+    def set_exclusion_regions(self, regions: Optional[List[Dict[str, Any]]], *, minimap_box=None) -> None:
         """设置不参与怪物/人物识别的原始捕获帧区域。"""
         clean = []
         for item in regions or []:
@@ -458,6 +458,11 @@ class PlayerLocalizer:
                               "player": bool(item.get("player", True))})
             except Exception:
                 continue
+        self._minimap_exclusion = None
+        if minimap_box is not None:
+            self._minimap_exclusion = dict(zip(("x", "y", "w", "h"), map(int, minimap_box)),
+                                           player=True, monster=False)
+            clean.append(self._minimap_exclusion)
         self.exclusion_regions = clean
 
 
@@ -487,7 +492,11 @@ class PlayerLocalizer:
 
     def _sync_player_exclusions(self, shape):
         regions = self.player_exclusions_for_frame(shape)
-        signature = tuple((r['x'],r['y'],r['w'],r['h']) for r in regions)
+        # The live minimap masks this frame only. Its disappearance or a
+        # one-pixel shift is not a user edit to a fixed UI exclusion. Changes
+        # of world_basis still require independent identity verification.
+        minimap = getattr(self, '_minimap_exclusion', None)
+        signature = tuple((r['x'],r['y'],r['w'],r['h']) for r in regions if r is not minimap)
         if signature != getattr(self, '_player_exclusion_signature', ()):
             # A newly selected panel must invalidate an already locked UI name,
             # including the history/reuse branches, not only future searches.

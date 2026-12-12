@@ -3607,6 +3607,12 @@ class KeyCtrl:
         action: str
         hold_revision: int = None
         turn_request_id: int | None = None
+        teleport: bool = False
+
+    @dataclass(frozen=True)
+    class _BufferedAction:
+        epoch: int
+        command: str
 
     def __init__(self):
         self.hwnd = None
@@ -3625,6 +3631,8 @@ class KeyCtrl:
         self._pressed_lock = threading.Lock()
         self._movement_dispatch_lock = threading.Lock()
         self._movement_epoch = 0
+        self._action_epoch = 0
+        self._last_teleport_at = 0.
         self._movement_hold_revisions = {}
         self._delayed = []      # 延迟触发(tap)，由写线程精细定时
         self._burst = []        # ★ 2026-10-05 攻击轮次"提交"的几下(tap)：release_all 清不掉它
@@ -3835,6 +3843,12 @@ class KeyCtrl:
             if isinstance(line, BoardJumpAttack):
                 self._dispatch_board_jump_attack(line)
                 return
+            if isinstance(line, self._BufferedAction):
+                # 清理时也撤销写线程已经取走的普通按下和鼠标操作。抬键不带代号。
+                with self._movement_dispatch_lock:
+                    if line.epoch == self._action_epoch:
+                        self._dispatch_line(line.command)
+                return
             if isinstance(line, self._MovementPress):
                 with self._movement_dispatch_lock:
                     if line.epoch != self._movement_epoch or self._writer_stop.is_set():
@@ -3842,7 +3856,9 @@ class KeyCtrl:
                     if (line.hold_revision is not None
                             and line.hold_revision != self._movement_hold_revisions.get(line.key, 0)):
                         return
-                    self._dispatch_key(line.key, line.action, turn_request_id=line.turn_request_id)
+                    sent = self._dispatch_key(line.key, line.action, turn_request_id=line.turn_request_id)
+                    if sent and line.teleport:
+                        self._last_teleport_at = time.monotonic()
                 return
             line = str(line).strip()
             if not line:
@@ -3891,6 +3907,10 @@ class KeyCtrl:
             self._last_direction_press = (key, sent_at)
             if turn_request_id is not None:
                 self._last_turn_ack = (turn_request_id, key, sent_at)
+        return bool(sent)
+
+    def last_teleport_at(self):
+        return self._last_teleport_at
 
     def last_direction_press(self):
         return self._last_direction_press
@@ -3902,15 +3922,21 @@ class KeyCtrl:
         if self._writer_thread is None or not self._writer_thread.is_alive():
             self._start_writer()
 
-    def _queue_key(self, key, action, *, hold_revision=None, turn_request_id=None):
+    def _queue_key(self, key, action, *, hold_revision=None, turn_request_id=None, teleport=False):
         normalized = str(key).strip().lower()
-        if action in ("down", "tap") and normalized in MOVEMENT_KEYS:
-            self._cmd_queue.put(self._MovementPress(self._movement_epoch, key, action, hold_revision, turn_request_id))
+        if action in ("down", "tap") and (normalized in MOVEMENT_KEYS or teleport):
+            self._cmd_queue.put(self._MovementPress(self._movement_epoch, key, action, hold_revision,
+                                                     turn_request_id, teleport))
             trace = getattr(self, "_group_direction_trace", None)
             if trace is not None and normalized in ("left", "right"):
                 trace.append((normalized, action, time.monotonic()))
+        elif action == "up":
+            self._cmd_queue.put(f"{key} up")
         else:
-            self._cmd_queue.put(f"{key} {action}")
+            self._queue_action(f"{key} {action}")
+
+    def _queue_action(self, command):
+        self._cmd_queue.put(self._BufferedAction(getattr(self, "_action_epoch", 0), command))
 
     def _send_key(self, key, down=True, *, hold_revision=None, turn_request_id=None):
         self._ensure_writer()
@@ -3940,43 +3966,47 @@ class KeyCtrl:
             self._send_key(key, False)
             self._pressed.discard(key)
 
-    def tap(self, key, human=True, walk=False):
+    def tap(self, key, human=True, walk=False, *, teleport=False):
         """拟人点按：提交按下，返回写线程计划抬键的 monotonic 时刻。
-        human=False 时发送原生 tap，没有计划抬键时刻。
+        拒绝入队返回 False。human=False 时发送原生 tap，没有计划抬键时刻。
 
         ★ walk=True 只由「站桩回归点位」传：站桩闸门据此把它算作"允许的点按挪步"。
         """
         # ★ 站桩闸门：方向/位移类按键在站桩下要么被拒绝、要么被记成"点按挪步"
         if not self._stand_gate.request(key, "tap", walk=walk):
-            return
+            return False
         # ★ 双机模式下没有 hwnd，但驱动/网络后端照样能按键 —— 不能在这里 return，
         #   否则攻击和跳跃会静默失效（走路用的是 hold/release，不受影响）。
         if not self.hwnd and self._needs_window():
             self._log("⚠️ 按键没发出去：当前输入通道需要游戏窗口在前台，但脚本没拿到窗口句柄 "
                       "（攻击/跳跃这类点按会全部失效，走路不受影响）—— 请重新点【查找窗口】连接游戏",
                       throttle=5.0)
-            return
+            return False
         self._ensure_writer()
         # 不进_pressed（它会自行定时抬起）；先清掉同键残留抬起，避免时序叠加
         with self._tl:
+            stop = getattr(self, "_writer_stop", None)
+            if getattr(self, "_alert_inputs_paused", False) or (stop is not None and stop.is_set()):
+                return False
+            options = {"teleport": True} if teleport else {}
             if not human:
-                self._queue_key(key, "tap")
+                self._queue_key(key, "tap", **options)
                 return
+            release_at = time.monotonic() + Human.tap_hold()
+            self._queue_key(key, "down", **options)
             self._scheduled = [t for t in self._scheduled if t[1] != key]
             self._human_tap_down.add(key)
-            release_at = time.monotonic() + Human.tap_hold()
             self._scheduled.append((release_at, key, "up"))
-            self._queue_key(key, "down")
             return release_at
 
     def click(self, x, y):
         self._ensure_writer()
-        self._cmd_queue.put(f"click {int(x)} {int(y)}")
+        self._queue_action(f"click {int(x)} {int(y)}")
 
     def mouse_move_rel(self, dx, dy):
         """将相对鼠标移动放入输入队列。"""
         self._ensure_writer()
-        self._cmd_queue.put(f"moverel {int(dx)} {int(dy)}")
+        self._queue_action(f"moverel {int(dx)} {int(dy)}")
 
     def release_all(self):
         self._cancel_board_jump_attack()
@@ -3999,19 +4029,31 @@ class KeyCtrl:
         self._ensure_writer()
         self._cmd_queue.put(self._ALERT_RELEASE_ALL)
 
-    def delay_tap(self, key, delay_sec):
+    def teleport_tap(self, key, delay_sec=None):
+        # 仅导航明确请求的闪现才使旧定位失效，不能通过键名推断。
+        if delay_sec is None:
+            return self.tap(key, teleport=True)
+        return self.delay_tap(key, delay_sec, teleport=True)
+
+    def delay_tap(self, key, delay_sec, *, teleport=False):
         # ★ 站桩闸门：定时移动键会跨状态残留（比如进站桩前挂的"二段跳"），站桩下一律拒绝
         if not self._stand_gate.request(key, "delay_tap"):
-            return
+            return False
         with self._tl:
-            self._delayed.append((time.monotonic() + delay_sec, key, "tap"))
+            if self._writer_stop.is_set() or getattr(self, "_alert_inputs_paused", False):
+                return False
+            self._delayed.append((time.monotonic() + delay_sec, key, "teleport" if teleport else "tap"))
+            return True
+
     def clear_delayed(self):
-        """加锁清理延迟触发和定时抬起队列，避免与写线程操作冲突"""
-        self._cancel_board_jump_attack()
-        with self._tl:
-            self._delayed.clear()
-            self._scheduled.clear()
-            self._burst.clear()      # ★ 停止/复位时，欠的攻击也一起作废
+        """撤销未执行的点按。已按下的键保留定时抬起，或由 release_all 提前抬起。"""
+        try:
+            self._cancel_board_jump_attack()
+        finally:
+            with self._movement_dispatch_lock, self._tl:
+                self._action_epoch += 1
+                self._delayed.clear()
+                self._burst.clear()
 
     def commit_taps(self, key, delays):
         """★ 2026-10-05（用户要求"设置打 2 次就必须打够 2 次"）：
@@ -4023,13 +4065,17 @@ class KeyCtrl:
         这里单独放一份，保证这一轮欠的攻击一定打得出去。
         要取消只有 clear_delayed()（停止/复位）或 clear_burst()（爬绳让路）。
         """
-        try:
-            with self._tl:
-                _t0 = time.monotonic()
-                for _d in delays:
-                    self._burst.append((_t0 + float(_d), key, "tap"))
-        except Exception:
-            pass
+        with self._tl:
+            if self._writer_stop.is_set() or getattr(self, "_alert_inputs_paused", False):
+                return False
+            # 先验证完整批次，避免后续项失败时留下半批按键。
+            now = time.monotonic()
+            try:
+                batch = [(now + float(delay), key, "tap") for delay in delays]
+            except (TypeError, ValueError, OverflowError):
+                return False
+            self._burst.extend(batch)
+            return True
 
     def clear_burst(self):
         """只清掉"欠的攻击轮次"，不碰别的延迟键（爬绳让路用）。"""
@@ -4046,7 +4092,9 @@ class KeyCtrl:
         self._ensure_writer()
         with self._tl:
             now = time.monotonic()
-            self._delayed.extend((now + delay, key, kind) for delay, key, kind in steps)
+            if self._writer_stop.is_set() or getattr(self, "_alert_inputs_paused", False):
+                return False
+            self._delayed.extend([(now + delay, key, kind) for delay, key, kind in steps])
         return True
 
     def board_jump_selected(self):
@@ -4061,15 +4109,15 @@ class KeyCtrl:
             return False
         self._ensure_writer()
         with self._board_jump_lock:
-            if self.board_jump_active():
+            if self.board_jump_active() or self._writer_stop.is_set() or getattr(self, "_alert_inputs_paused", False):
                 return False
             self._board_jump_epoch += 1
             expires_at = time.monotonic() + self.BOARD_JUMP_QUEUE_MAX_AGE
             command = BoardJumpAttack(self._board_jump_epoch, expires_at, jump, attack, hold_ms, extra_ms,
                                       tuple(delays_ms), tuple(gaps_ms), followup)
+            self._cmd_queue.put(command)
             self._board_jump_until = expires_at
             self._board_jump_sent = False
-            self._cmd_queue.put(command)
         return True
 
     def _dispatch_board_jump_attack(self, command):
@@ -4098,8 +4146,8 @@ class KeyCtrl:
                     key, delays = command.followup
                     # 以板载序列确认时刻为准，等跳攻抬键后再由主机补按。
                     release_delay = self._board_jump_until - now
-                    self.commit_taps(key, (release_delay + delay for delay in delays))
-                    self._board_jump_until += delays[-1] + .20
+                    if delays and self.commit_taps(key, (release_delay + delay for delay in delays)) is not False:
+                        self._board_jump_until += delays[-1] + .20
             finally:
                 if not self._board_jump_sent:
                     self._board_jump_until = 0.0
@@ -4159,7 +4207,10 @@ class KeyCtrl:
                         continue
                     due_all.append((key, action))
             for key, action in due_all:
-                self._queue_key(key, action)
+                if action == "teleport":
+                    self._queue_key(key, "tap", teleport=True)
+                else:
+                    self._queue_key(key, action)
 
     def _process_delayed(self):
         self._drain_timed(time.monotonic())
@@ -4214,7 +4265,7 @@ class Capture:
     _frame_source = None
     # 双机/采集卡检测线程：一个 tick 内所有小检测器共享同一张最新帧，
     # 避免黄点/血蓝/击杀分别拿到不同时间点的画面。
-    _tick_frame = None
+    _tick_frame = _tick_sample = None
 
     @classmethod
     def set_frame_source(cls, src):
@@ -4224,19 +4275,26 @@ class Capture:
     @classmethod
     def begin_detection_tick(cls):
         """双机/采集卡模式一次检测周期只取一张最新帧。"""
-        cls._tick_frame = None
+        cls._tick_frame = cls._tick_sample = None
         if cls._frame_source is None:
             return None
         try:
             source = cls._frame_source
-            cls._tick_frame = getattr(source, "grab_action_frame", source.grab)()
+            # 图像、采集时间和序号必须来自同一份样本。
+            if hasattr(source, "wait_for_new_sample") and hasattr(source, "sample_issue"):
+                sample = source.wait_for_new_sample(None, timeout=0.)
+                if sample is not None and not source.sample_issue(sample):
+                    cls._tick_sample = sample
+                    cls._tick_frame = sample.frame
+            else:
+                cls._tick_frame = getattr(source, "grab_action_frame", source.grab)()
         except Exception:
             cls._tick_frame = None
         return cls._tick_frame
 
     @classmethod
     def end_detection_tick(cls):
-        cls._tick_frame = None
+        cls._tick_frame = cls._tick_sample = None
 
     @classmethod
     def frame_source_age(cls):
@@ -4404,7 +4462,8 @@ class Capture:
 # ========== 黄点追踪 ==========
 class YellowDot:
     DEFAULT_MINIMAP = dict(zip(("left", "top", "width", "height"), DEFAULT_MINIMAP_RECT))
-    MATCH_THRESHOLD = 0.40
+    # 局部弱匹配不得挡住全图中的有效点，也不能作为下一帧的搜索中心。
+    MATCH_THRESHOLD = .70
     SEARCH_RADIUS = 70
     STATIC_TIMEOUT = 3.0
     STATIC_DIST = 4.0
@@ -4428,6 +4487,7 @@ class YellowDot:
 
     def set_minimap_rect(self, left=None, top=None, width=None, height=None):
         """动态设置小地图截图区域偏移和尺寸"""
+        previous = self._minimap.copy()
         if left is not None:
             self._minimap["left"] = left
         if top is not None:
@@ -4436,6 +4496,13 @@ class YellowDot:
             self._minimap["width"] = width
         if height is not None:
             self._minimap["height"] = height
+        if self._minimap != previous:
+            self.reset_observations()
+
+    def reset_observations(self):
+        with self._pos_lock:
+            self._reset_lock()
+            self.last_detected_pos = None
 
     def get_minimap_rect(self):
         return dict(self._minimap)
@@ -4468,6 +4535,7 @@ class YellowDot:
             if tpl is None: return False, f"无法读取模板: {path}"
             self.tpl = tpl
             self.tpl_path = path
+            self.reset_observations()
             return True, f"模板 OK ({tpl.shape[1]}, {tpl.shape[0]})"
         except Exception as e:
             return False, str(e)
@@ -4585,39 +4653,29 @@ class YellowDot:
             with self._pos_lock:
                 self.last_detected_pos = pos
 
+        # 历史只用来核验当前观测。丢点不能拿历史再次投票，也不能用新分数发布旧坐标。
         with self._pos_lock:
             self.candidates_history.append(pos)
-            recent = [p for p in self.candidates_history if p is not None]
-            if len(recent) >= 3:
-                coherency = self._calc_coherency(recent)
-                if coherency > self.COHERENCY_THRESHOLD:
-                    new_pos = recent[-1]
-                    if self.locked_pos is None:
-                        self.locked_pos = new_pos
-                        self.lock_start_time = now
-                        self.lock_lost_count = 0
-                    else:
-                        self.locked_pos = new_pos
-                        self.lock_lost_count = 0
-
-            if self.locked_pos is not None:
-                if pos is None:
-                    self.lock_lost_count += 1
-                    if self.lock_lost_count >= self.LOCK_LOST_MAX:
-                        self._reset_lock()
-
-        if observed_only:
-            if pos is None or max_val < .70:
+            if pos is None:
+                self.lock_lost_count += 1
+                if self.lock_lost_count >= self.LOCK_LOST_MAX:
+                    self._reset_lock()
+                    self.last_detected_pos = None
                 return False, None, max_val, img
+            recent = [p for p in self.candidates_history if p is not None]
+            consistent = len(recent) >= 3 and self._calc_coherency(recent) > self.COHERENCY_THRESHOLD
+            # 已锁定时，站定后突然移动的第一帧也能使用当前高分实测值。
+            accepted = consistent or self.locked_pos is not None
+            if accepted:
+                if self.locked_pos is None:
+                    self.lock_start_time = now
+                self.locked_pos = pos
+                self.lock_lost_count = 0
+        if observed_only:
             return True, pos, max_val, img
-        if wide and pos is None:
+        if not accepted:
             return False, None, max_val, img
-        if self.locked_pos is not None:
-            return True, (int(self.locked_pos[0]), int(self.locked_pos[1])), max_val, img
-        elif pos is not None:
-            return False, (int(pos[0]), int(pos[1])), max_val, img
-        else:
-            return False, None, max_val, img
+        return True, (int(pos[0]), int(pos[1])), max_val, img
 
     def _reset_lock(self):
         self.locked_pos = None
@@ -4788,6 +4846,7 @@ class DetectionThread(threading.Thread):
         }
         self._error_count = 0
         self._dot_sample_at = 0.0
+        self._result_source = self._result_sample = None
         self._health_observation = None
 
     def health_observation(self):
@@ -4798,13 +4857,32 @@ class DetectionThread(threading.Thread):
         self._stop_event.set()
 
     def run(self):
-        last_frame = None
+        last_frame = last_sample = last_scope = None
         while not self._stop_event.is_set():
             try:
                 dot_sample_at = time.monotonic()
+                source = getattr(Capture, "_frame_source", None)
                 frame = Capture.begin_detection_tick()
-                latest_sample = getattr(getattr(Capture, "_frame_source", None), "wait_for_new_sample", None)
-                sample = latest_sample(None, timeout=0.) if frame is not None and latest_sample is not None else None
+                sample = getattr(Capture, "_tick_sample", None)
+                if sample is not None:
+                    scope = id(source), sample.epoch
+                    if last_scope != scope:
+                        if hasattr(self.dot, "reset_observations"):
+                            self.dot.reset_observations()
+                        last_frame = last_sample = None
+                        last_scope = scope
+                    dot_sample_at = sample.captured_mono
+                if sample is not None and last_sample is not None:
+                    repeated = (sample.epoch == last_sample.epoch
+                                and (sample.sequence == last_sample.sequence
+                                     or sample.captured_mono <= last_sample.captured_mono))
+                else:
+                    repeated = frame is not None and frame is last_frame
+                if repeated:
+                    # 重复采集不能作为一次新的黄点确认，沿用原采集时间。
+                    Capture.end_detection_tick()
+                    self._stop_event.wait(.1)
+                    continue
                 try:
                     if frame is None and Capture.using_frame_source():
                         dot_res, kill_res, hp_res, mp_res = (False, None, 0.0, None), False, -1, -1
@@ -4816,8 +4894,8 @@ class DetectionThread(threading.Thread):
                     Capture.end_detection_tick()
                 self._error_count = 0
                 with self._lock:
-                    if frame is None or frame is not last_frame:
-                        self._dot_sample_at = dot_sample_at
+                    self._dot_sample_at = dot_sample_at
+                    self._result_source, self._result_sample = source, sample
                     self._health_observation = None
                     if (sample is not None and sample.frame is frame and hp_res >= 0
                             and (hp_res > 0 or mp_res > 0)):
@@ -4828,7 +4906,7 @@ class DetectionThread(threading.Thread):
                         'hp': hp_res,
                         'mp': mp_res
                     }
-                last_frame = frame
+                last_frame, last_sample = frame, sample
                 time.sleep(0.1)
             except Exception as e:
                 self._error_count += 1
@@ -4848,7 +4926,17 @@ class DetectionThread(threading.Thread):
     def get_all_results(self, *, with_dot_time=False):
         """一次性获取所有检测结果，保证数据来自同一帧"""
         with self._lock:
+            # 采集重连或换源时，时间仍很新的旧帧也不能继续供给位置和血蓝。
+            source, sample = self._result_source, self._result_sample
+            if (source is not getattr(Capture, "_frame_source", None)
+                    or (source is not None and sample is not None and source.sample_issue(sample))):
+                invalid = (False, None, 0., None, False, -1, -1)
+                return (*invalid, self._dot_sample_at) if with_dot_time else invalid
             dot_res = self._result['dot']
+            # 预览与巡航都只能采信新鲜定位。血蓝读数按各自的有效期检查。
+            if (not dot_res[0] or not .70 <= dot_res[2] <= 1.
+                    or not 0 <= time.monotonic() - self._dot_sample_at <= .25):
+                dot_res = False, None, 0., dot_res[3]
             # 将 dot 的四个值拆开，和 kill/hp/mp 一起返回7个值
             result = (dot_res[0], dot_res[1], dot_res[2], dot_res[3],
                       self._result['kill'], self._result['hp'], self._result['mp'])
@@ -5815,7 +5903,7 @@ class AutoBot:
         if not jump or not attack or attack == jump or jump in MOVEMENT_KEYS or attack in MOVEMENT_KEYS:
             if on_board:
                 self.kc._log("跳攻需要两个不同的有效键位。", throttle=3.0)
-                return 0.0
+                return False
             return None
         if on_board:
             hold = round(Human.tap_hold() * 1000)
@@ -5825,7 +5913,7 @@ class AutoBot:
             options = {"followup": followup} if followup else {}
             if self.kc.queue_board_jump_attack(jump, attack, hold, 0, delays, gaps, **options):
                 return board_jump_duration_ms(hold, 0, delays, gaps) / 1000
-            return 0.0
+            return False
         steps = []
         delay = 0.0
         for index in range(count):
@@ -5834,13 +5922,18 @@ class AutoBot:
             steps.append((delay, attack, "jump_attack_key"))
             if index + 1 < count:
                 delay += 0.20 + random.uniform(gap_low, gap_high)
-        return delay if self.kc.queue_jump_attack(steps) else None
+        # None 表示普通点按；跳攻入队失败不应改发一次普通攻击。
+        return delay if self.kc.queue_jump_attack(steps) else False
 
     def _tap_attack(self, key):
-        delay = self._jump_attack_steps(key, 1)
-        if delay is None:
-            self.kc.tap(key)
-        return delay
+        """False 表示拒绝；普通点按返回 None，跳攻返回延时（允许为 0.0）。"""
+        try:
+            delay = self._jump_attack_steps(key, 1)
+            if delay is None and self.kc.tap(key) is False:
+                return False
+            return delay
+        except Exception:
+            return False
 
     def set_attack_duration(self, min_low, min_high, max_d):
         self.attack_min_low = max(0.5, min(20.0, float(min_low)))
@@ -6608,12 +6701,12 @@ class AutoBot:
                 return True
         return False
 
-    def _same_layer_mobs(self, pbox):
+    def _same_layer_mobs(self, pbox, *, rows=None):
         """检测区里所有和玩家同层的怪（按离玩家远近排序，近的在前）。
         已被判定为"假目标"的位置会被跳过。"""
         out = []
         pcx = pbox[0] + pbox[2] * 0.5
-        for m in self._vision_monsters():
+        for m in (self._vision_monsters() if rows is None else rows):
             try:
                 x, w = int(m[1]), int(m[3])
             except Exception:
@@ -7046,11 +7139,20 @@ class AutoBot:
         verified_turn = self._smart_verified_turn if normal else None
         if normal and pose_disagrees and fresh_after_press and self._smart_attack_face == side:
             self._smart_attack_face = None
-        if verified_turn is not None and (
-                (sent_side, sent_at) != (verified_turn.side, verified_turn.ack_at)
-                or vision.get("map_id") != verified_turn.map_id
-                or (pose_disagrees and verified_turn.side == side)):
-            verified_turn = self._smart_verified_turn = None
+        if verified_turn is not None:
+            scope = (vision.get("map_id"), getattr(player, "role_identity", None),
+                     (vision.get("timing") or {}).get("capture_epoch"))
+            if scope != (verified_turn.map_id, verified_turn.role_identity, verified_turn.capture_epoch):
+                # 换人、换图或换采集会话后，旧按键回执不能证明新角色的朝向。
+                was_facing = self._smart_attack_face is not None
+                verified_turn = self._smart_verified_turn = self._smart_attack_face = None
+                self._directional_contact = self._normal_turn_recheck = None
+                if was_facing:
+                    self._log_directional_wait("turn_scope_changed", now, player, live_count)
+                    return False
+            elif ((sent_side, sent_at) != (verified_turn.side, verified_turn.ack_at)
+                  or (pose_disagrees and verified_turn.side == side)):
+                verified_turn = self._smart_verified_turn = None
         detail = (f" side={side} ack_side={sent_side or '-'}{self._turn_pose_detail(player)}"
                   f" tries={self._smart_turn_tries}")
         if self._smart_released_turn is not None:
@@ -7410,20 +7512,24 @@ class AutoBot:
                 extra_delays.append(delay)
         followup = (extra_key, tuple(extra_delays)) if extra_key else None
         tap_started_at = tap_release_at = None
-        jump_time = self._jump_attack_steps(attack_key, count, gap_low=gap_low, gap_high=gap_high,
-                                            followup=followup)
+
+        def commit_tail(key, delays):
+            try:
+                return self.kc.commit_taps(key, delays) is not False
+            except Exception:
+                return False
+
+        try:
+            jump_time = self._jump_attack_steps(attack_key, count, gap_low=gap_low, gap_high=gap_high,
+                                                followup=followup)
+        except Exception:
+            return 0
+        on_board = False
+        if jump_time is False:
+            return 0
         if jump_time is not None:
             on_board = self.kc.board_jump_selected()
-            if on_board and jump_time == 0 and extra_key:
-                extra_key = ""
-                count = 0
             release_delay = jump_time + (0.0 if on_board else hold)
-            if extra_key:
-                if on_board:
-                    release_delay += .06
-                else:
-                    self.kc.commit_taps(extra_key, (release_delay + delay for delay in extra_delays))
-                release_delay += extra_delays[-1] + hold
         else:
             delay = 0.0
             attack_delays = []
@@ -7434,13 +7540,21 @@ class AutoBot:
                 tap_started_at = time.monotonic()
                 tap_release_at = self.kc.tap(attack_key)
             except Exception:
-                pass
-            if attack_delays:
-                self.kc.commit_taps(attack_key, attack_delays)
+                return 0
+            # 旧接口可能没有抬键时间；只有显式拒绝才表示首键未入队。
+            if tap_release_at is False:
+                return 0
+            if attack_delays and not commit_tail(attack_key, attack_delays):
+                count, delay, extra_attacks = 1, 0., 0
             release_delay = delay + hold
-            if extra_key:
-                self.kc.commit_taps(extra_key, (release_delay + delay for delay in extra_delays))
+        if extra_key and extra_attacks:
+            if on_board:
+                release_delay += .06
+            elif not commit_tail(extra_key, (release_delay + offset for offset in extra_delays)):
+                extra_attacks = 0
+            if extra_attacks:
                 release_delay += extra_delays[-1] + hold
+        self._smart_burst_extra_accepted = extra_attacks
         now = time.monotonic()
         normal_interval = self.normal_attack_interval
         if (tap_release_at is not None and self.attack_pattern == "normal" and count == 1
@@ -7537,7 +7651,7 @@ class AutoBot:
             return "turn_pending"
         if self.kc.board_jump_active():
             return "board_jump_active"
-        if MOVEMENT_KEYS.intersection(self.kc.get_pressed()):
+        if self.kc.movement_active():
             return "movement_input"
         return None
 
@@ -7554,6 +7668,7 @@ class AutoBot:
                 or self.kc.board_jump_active() or self.kc.movement_active()
                 or contact.map_id != vision.get("map_id")
                 or contact.capture_epoch != (vision.get("timing") or {}).get("capture_epoch")
+                or contact.role_identity != getattr(vision.get("player"), "role_identity", None)
                 or self._smart_attack_face != contact.ack[0] or self.kc.last_direction_press() != contact.ack):
             contact.stationary_until = None
             return None
@@ -7887,12 +8002,22 @@ class AutoBot:
         extra = 0
         certified_fallback = evidence == "certified_world_estimate"
         single_tap = lost_fallback or certified_fallback or directional_followup
-        if not directional_followup:
-            if not single_tap and self.hp_attack_on and 0 < self._hp_attack_until and now <= self._hp_attack_until:
-                extra = max(1, min(5, int(self.hp_attack_times)))
-            self._hp_attack_until = 0.0
+        if not single_tap and self.hp_attack_on and 0 < self._hp_attack_until and now <= self._hp_attack_until:
+            extra = max(1, min(5, int(self.hp_attack_times)))
         attack_key = group_key or self._cur_attack_key
         submitted = self._smart_burst_start(extra, group_key=group_key, single_tap=single_tap)
+        if not submitted:
+            self._smart_acc_t = 0.0
+            self._combat_review_wait_hint = "attack_queue_rejected", live_count
+            if now >= getattr(self, "_next_attack_rejection_log", 0.):
+                self._next_attack_rejection_log = now + 1.
+                self._log_combat_sample(f"攻击未入队 key={attack_key.upper()}", player, live_count)
+            return 0
+        if not directional_followup and (not extra or self._smart_burst_extra_accepted):
+            self._hp_attack_until = 0.0
+        extra = self._smart_burst_extra_accepted
+        if not self._smart_acc_t:
+            self._smart_acc_t = now
         self._group_used_key_last_round = bool(group_key)
         state = self._symmetric_evidence
         if lost_fallback or certified_fallback:
@@ -7934,6 +8059,7 @@ class AutoBot:
                 self._directional_contact = self._DirectionalContact(
                     now, ack, tuple(target[1:5]), vision.get("map_id"),
                     (vision.get("timing") or {}).get("capture_epoch"),
+                    role_identity=getattr(player, "role_identity", None),
                     stationary_until=first_tap + self.CERTIFIED_ROLE_MAX_AGE if first_tap is not None else None)
         if (self.attack_pattern == "normal" and submitted == 1 and not extra and not directional_followup
                 and self._smart_burst_first_tap_at is not None):
@@ -7969,7 +8095,7 @@ class AutoBot:
                 proof_age = round(packet["owner_age_s"] * 1000) + evidence_age
                 detail += f" certified_stationary_world=1 certified_proof_age_ms={proof_age}"
                 if evidence == "directional_certified_world":
-                    detail += f" certified_attempt={self._directional_contact.estimated_attempts}"
+                    detail += f" certified_attempt={self._directional_contact.estimated_attempts + 1}"
             if evidence == "world_estimate":
                 trace = packet.get("group_diagnostic") or {}
                 recovery = trace.get("recoveries", {}).get("group_preview", {})
@@ -8018,9 +8144,10 @@ class AutoBot:
             return False
         if evidence == "certified_world_estimate" and not self._certified_symmetric_ready(player, packet, wall_now):
             return False
+        if not self._submit_smart_attack(now, target, player, self.group_attack_key, live_count, symmetric=True,
+                                         sticky=True, evidence=evidence, packet=packet, lost_fallback=lost_fallback):
+            return False
         self._symmetric_evidence.consumed_at = self._symmetric_evidence.stamp
-        self._submit_smart_attack(now, target, player, self.group_attack_key, live_count, symmetric=True,
-                                  sticky=True, evidence=evidence, packet=packet, lost_fallback=lost_fallback)
         return True
 
     @dataclass
@@ -8030,6 +8157,7 @@ class AutoBot:
         target: tuple
         map_id: str | None
         capture_epoch: int | None
+        role_identity: str | None = None
         edge_used: bool = False
         stationary_until: float | None = None
         estimated_attempts: int = 0
@@ -8052,7 +8180,7 @@ class AutoBot:
                 or turn.side != side or self._smart_attack_face != side or self._smart_turn_side != side
                 or self.kc.last_direction_press() != (side, turn.ack_at)
                 or self._combat_player_status(player) != "confirmed" or self._strong_turn_pose(player) is not None
-                or MOVEMENT_KEYS.intersection(self.kc.get_pressed())):
+                or self.kc.movement_active()):
             return None
         vision = self._vision or {}
         packet = self._current_directional_observation(vision, now, time.time())
@@ -8143,31 +8271,40 @@ class AutoBot:
                 or contact is None or not 0 <= now - contact.submitted_at <= max_age
                 or contact.map_id != vision.get("map_id")
                 or contact.capture_epoch != (vision.get("timing") or {}).get("capture_epoch")
+                or contact.role_identity != getattr(vision.get("player"), "role_identity", None)
                 or self._smart_turn_request is not None or self._smart_released_turn is not None
-                or MOVEMENT_KEYS.intersection(self.kc.get_pressed())
+                or self.kc.movement_active() or self.kc.board_jump_active()
                 or self._smart_attack_face != contact.ack[0] or self.kc.last_direction_press() != contact.ack):
             return None
         return contact
 
     def _current_directional_observation(self, vision, now, wall_now):
         packet = vision.get("directional_observation")
-        if packet is None or not packet["dying_supported"] or vision.get("provisional_role_frame"):
+        if not packet or not packet.get("dying_supported") or vision.get("provisional_role_frame"):
             return None
         timing = vision.get("timing") or {}
         stamp = vision.get("capture_ts", vision.get("frame_ts", 0.0))
-        captured = packet["captured_mono"]
+        captured = packet.get("captured_mono")
+        owner_age = packet.get("owner_age_s")
+        if (not all(isinstance(value, (float, int)) for value in (captured, stamp, owner_age))
+                or not packet.get("map_id") or "capture_epoch" not in packet or "capture_epoch" not in timing
+                or packet.get("capture_sequence") is None or packet.get("owner_bbox") is None
+                or packet.get("position_source") not in ("confirmed", "world", "held")
+                or not isinstance(packet.get("live_mobs"), (tuple, list))
+                or not isinstance(packet.get("dying_mobs"), (tuple, list))):
+            return None
         age = now - captured
         fresh_limit = owner_limit = .25
         if packet.get("certified_stationary_world"):
             fresh_limit, owner_limit = .20, packet.get("owner_limit_s")
             if owner_limit is None or not 0 < owner_limit <= self.CERTIFIED_ROLE_MAX_AGE:
                 return None
-        if (stamp != packet["capture_ts"] or vision.get("map_id") != packet["map_id"]
+        if (stamp != packet.get("capture_ts") or vision.get("map_id") != packet["map_id"]
                 or timing.get("capture_epoch") != packet["capture_epoch"]
                 or timing.get("capture_sequence") != packet["capture_sequence"]
                 or timing.get("captured_mono") != captured
                 or not 0 <= wall_now - stamp <= fresh_limit or not 0 <= age <= fresh_limit
-                or not 0 <= packet["owner_age_s"] + age <= owner_limit):
+                or not 0 <= owner_age <= owner_age + age <= owner_limit):
             return None
         return packet
 
@@ -8216,11 +8353,12 @@ class AutoBot:
         if not eligible or (certified and len(eligible) != 1):
             return False
         target = min(eligible, key=lambda row: row[0])[1]
+        evidence = "directional_certified_world" if certified else f"directional_{position}_estimate"
+        if not self._submit_smart_attack(now, target, player, "", len(eligible), evidence=evidence,
+                                         packet=packet, directional_followup=True):
+            return False
         self._directional_world_repeat_used = True
         contact.estimated_attempts += 1
-        evidence = "directional_certified_world" if certified else f"directional_{position}_estimate"
-        self._submit_smart_attack(now, target, player, "", len(eligible), evidence=evidence,
-                                  packet=packet, directional_followup=True)
         if not certified:
             return True
         accepted_at = self._smart_burst_first_tap_at
@@ -8252,9 +8390,10 @@ class AutoBot:
             if (attack_range < dx <= attack_range + 18 and dx - mob[3] * .5 <= attack_range
                     and self._group_box_matches(contact.target, mob[1:5]) and self._same_layer(owner, mob)
                     and self._box_y_ok(mob, owner) and self._group_live_target(mob, packet["dying_mobs"])):
+                if not self._submit_smart_attack(now, mob, player, "", 1, evidence="directional_edge",
+                                                 packet=packet, directional_followup=True):
+                    return False
                 contact.edge_used = True
-                self._submit_smart_attack(now, mob, player, "", 1, evidence="directional_edge",
-                                          packet=packet, directional_followup=True)
                 return True
         return False
 
@@ -8436,12 +8575,27 @@ class AutoBot:
         direction_center = pcx if nameplate_center is None else nameplate_center
         facing = (self._strong_turn_pose(player) if symmetric_enabled else None) or self._smart_real_face(player)
 
-        same = self._same_layer_mobs(pbox)
-        alive = [m for m in same if not self._is_pred(m)]
+        evidence_packet = None
+        rows = None
+        if (patrol_observation is None and self.attack_pattern == "normal"
+                and vision.get("directional_observation") is not None):
+            evidence_packet = self._current_directional_observation(vision, now, wall_now)
+            if (evidence_packet is None or evidence_packet.get("position_source") != "confirmed"
+                    or evidence_packet.get("owner_bbox") != tuple(pbox)):
+                if self._smart_active or burst_active:
+                    self._pause_smart_turn(now, reason="directional_observation_unavailable")
+                    self._combat_review_wait_hint = "directional_observation_unavailable", None
+                    return {"event": "smart_hold"}
+                return None
+            rows = evidence_packet["live_mobs"]
+        same = self._same_layer_mobs(pbox, rows=rows)
+        if evidence_packet is not None:
+            alive = [m for m in same if self._group_live_target(m, evidence_packet["dying_mobs"])]
+        else:
+            alive = [m for m in same if not self._is_pred(m)]
         def _cx(mob):
             return float(mob[1]) + float(mob[3]) * 0.5
 
-        evidence_packet = None
         attack_range = self._smart_directional_range()
         if patrol_observation is not None:
             evidence_packet, eligible = patrol_observation
@@ -8663,17 +8817,16 @@ class AutoBot:
         lk = self._smart_lock
         if lk is None or abs(mcx - lk[0]) > 200 or abs(mcy - lk[1]) > 200:
             self._smart_lock = [mcx, mcy, now, mcx, mcx]
-            self._smart_attack_acc = 0.0
+            self._smart_attack_acc = self._smart_acc_t = 0.0
             lk = self._smart_lock
         else:
             lk[3] = min(lk[3], mcx)
             lk[4] = max(lk[4], mcx)
-        if in_range and (symmetric_group or self._smart_attack_face == want):
-            # 只在"真的在打它"的时候累计（走出去追的那段不算）
-            # _smart_acc_t 初值 0 时不能算 dt，否则第一帧会把"系统运行时长"也算进去
-            dt = (now - self._smart_acc_t) if self._smart_acc_t > 0 else 0.0
-            self._smart_attack_acc += max(0.0, min(dt, 0.5))
-        self._smart_acc_t = now
+        # 只有本次锁定实际提交过攻击才能开始判假，拒绝入队时暂停计时。
+        if self._smart_acc_t > 0:
+            if in_range and (symmetric_group or self._smart_attack_face == want):
+                self._smart_attack_acc += max(0.0, min(now - self._smart_acc_t, 0.5))
+            self._smart_acc_t = now
         if getattr(self, "SMART_FAKE_ON", True) and in_range and \
                 self.SMART_GIVEUP_SEC > 0 and \
                 self._smart_attack_acc >= self.SMART_GIVEUP_SEC:
@@ -8739,8 +8892,9 @@ class AutoBot:
                     if not 0 <= time.time() - evidence_stamp <= .25:
                         self._combat_review_wait_hint = "group_evidence_stale", len(eligible)
                         return {"event": "smart_hold"}
-                self._submit_smart_attack(now, target, player, group_key, len(eligible),
-                                          symmetric=symmetric_group, sticky=group_debounced, packet=evidence_packet)
+                if not self._submit_smart_attack(now, target, player, group_key, len(eligible),
+                                                 symmetric=symmetric_group, sticky=group_debounced, packet=evidence_packet):
+                    return {"event": "smart_hold"}
             else:
                 self._log_directional_wait("tap_cooldown", now, player, len(eligible),
                                            detail=f" remaining_ms={round((attack_ready_at - now) * 1000)}")
@@ -8953,6 +9107,11 @@ class AutoBot:
         self._smart_verified_turn = None
         self._reset_route_recovery()
         self._hp_attack_until = 0.0
+        # release_all 在普通巡航切换时保留已排队连击，显式停止需先撤销。
+        try:
+            self.kc.clear_delayed()
+        except Exception:
+            pass
         try:
             self.kc.release_all()
         except Exception:
@@ -9351,10 +9510,14 @@ class AutoBot:
             hp_result = -1
             mp_result = -1
 
+        # 后台检测停滞时，即使采集卡仍在送新帧，也不能重复采信旧黄点。
+        if (not dot_ok or not dot_pos or not 0 <= time.monotonic() - self._dot_sample_at <= .25
+                or not .70 <= dot_conf <= 1.):
+            dot_ok, dot_pos = False, None
         self._dot_confidence = dot_conf if dot_ok else 0.0
         res = {"state": self.st, "sub_state": self.sub_st,
-               "position": self.last, "target": self.tgt,
-               "found": dot_ok, "confidence": dot_conf, "minimap_img": dot_img,
+               "position": dot_pos, "target": self.tgt,
+               "found": dot_ok, "confidence": self._dot_confidence, "minimap_img": dot_img,
                "attack_elapsed": 0.0, "kill_times": list(self.kill_samples),
                "adaptive_duration": self.max_dur, "event": None, "keys": [],
                "hp": hp_result, "mp": mp_result}
@@ -9367,10 +9530,17 @@ class AutoBot:
                 #   攻击、蓄力这些按住键不会松 —— 双机断流 1 秒以上时，角色可能一直
                 #   向上爬 / 一直挥，等画面回来位置已经漂了。断流就该"手全撒开"。
                 try:
+                    self.kc.clear_delayed()
+                except Exception as exc:
+                    self.log(f"暂停时清理输入队列失败 {exc}")
+                try:
                     self.kc.release_all()
-                except Exception:
-                    self.kc.release("left"); self.kc.release("right")
-                self.lost_t=time.monotonic(); self._blind_move_t=None
+                except Exception as exc:
+                    self.log(f"暂停时释放按键失败 {exc}")
+                self.lost_t = time.monotonic()
+                self.last = self._blind_move_t = None
+                self._dot_confidence = 0.
+                res.update(position=None, found=False, confidence=0.)
                 if not getattr(self,"_stale_logged",False):
                     self._stale_logged=True; self.log("⚠️ 双机画面已过期 %.1fs，暂停移动，等待最新画面" % _age)
                 res["event"]="vision_stale"; self.kc.tick_flush(); return res
@@ -9498,15 +9668,19 @@ class AutoBot:
 
         # ① 进点位那一下：点按一次对应方向键（每次进点位只点一次，绝不反复按）
         if not getattr(self, "_stand_dir_tapped", False):
-            self._stand_dir_tapped = True
             try:
-                self.kc.tap(d)
+                if self.kc.tap(d) is False:
+                    r["event"] = "stand_direction_rejected"
+                    return r
+                self._stand_dir_tapped = True
                 self._stand_atk_t = now + random.uniform(0.25, 0.45)
                 self._stand_tap_logged_t = now
                 self.log("🧍 站桩（不识别）：已到点，点按一次【%s】确认朝向，之后站着一直打"
                          % ("右" if d == "right" else "左"))
             except Exception as _e:
                 self.log("⚠️ 站桩点按朝向失败：%r" % (_e,))
+                r["event"] = "stand_direction_rejected"
+                return r
             r["event"] = "stand_tap_dir"
             return r
 
@@ -9522,13 +9696,12 @@ class AutoBot:
                 self._pick_attack_key()
             except Exception:
                 pass
-            delay = None
-            try:
-                delay = self._tap_attack(self._cur_attack_key or "ctrl")
-                if delay is not None:
-                    self._stand_attack_jump_until = now + max(0.65, delay + 0.20)
-            except Exception:
-                pass
+            delay = self._tap_attack(self._cur_attack_key or "ctrl")
+            if delay is False:
+                r["event"] = "stand_attack_rejected"
+                return r
+            if delay is not None:
+                self._stand_attack_jump_until = now + max(0.65, delay + 0.20)
             self._stand_atk_t = now + (delay or 0.0) + random.uniform(0.7, 1.1)
             r["event"] = "stand_attack"
         else:
@@ -10425,6 +10598,10 @@ class AutoBot:
         self._nav_pause_t = _now_f
         self._dir_watch = None
 
+    def _within_arrival_y(self, y, target_y):
+        # 小地图 Y 向下为正，站桩与普通巡航共用同一方向和容差。
+        return -self.ARRIVE_Y_UP_PX <= float(y) - float(target_y) <= self.ARRIVE_Y_DOWN_PX
+
     def _arrive_box_ok(self, x, y, tgt):
         """到点判定（用户 2026-10-12 口径）：左右在容差内、纵向在 [向上容差, 向下容差] 内。
 
@@ -10437,12 +10614,7 @@ class AutoBot:
         """
         try:
             _arr_x = 2 if getattr(self, "stand_mode", False) else self.ARRIVE_X_THRESHOLD
-            # ★ 2026-10-13（用户要求）：向上容差 7px -> 3px
-            _arr_y_up = float(getattr(self, "ARRIVE_Y_UP_PX", 3))
-            _dy = float(y) - float(tgt[1])
-            return (abs(float(tgt[0]) - float(x)) <= _arr_x
-                    and (-_arr_y_up) <= _dy
-                    <= float(getattr(self, "ARRIVE_Y_DOWN_PX", 1)))
+            return abs(float(tgt[0]) - float(x)) <= _arr_x and self._within_arrival_y(y, tgt[1])
         except Exception:
             return False
 
@@ -10977,8 +11149,7 @@ class AutoBot:
                 _sdy = float(self.tgt[1]) - float(p[1])
                 self._stand_in_point = (
                     abs(float(self.tgt[0]) - float(p[0])) <= _arr_x
-                    and (-float(getattr(self, "ARRIVE_Y_UP_PX", 3)) <= _sdy
-                         <= float(getattr(self, "ARRIVE_Y_DOWN_PX", 1))))
+                    and self._within_arrival_y(p[1], self.tgt[1]))
                 # ★★★ 2026-10-13（用户实测："下跳到巡航点之后还是不会打怪，只会愣着，
                 #   也没有先挪动一下方向；被怪撞一下就又会打怪"）：
                 #   下跳函数最后会把 sub_st 切到 **NAV_JUMP_VERIFY（下跳验证）**，而站桩分支
@@ -11297,11 +11468,13 @@ class AutoBot:
             self._stuck_last_x = None
             self._stuck_last_y = None
             self._dir_watch = None
-            if self.lost_t and (time.monotonic() - self.lost_t > self.LOST_RESET_TIMEOUT):
+            if (self.lost_t is not None and self._blind_move_t is not None
+                    and time.monotonic() - self.lost_t > self.LOST_RESET_TIMEOUT):
                 self.kc.release_all(); r["event"] = "lost_reset"
                 self.log("⚠️ 定位丢失>1s，重置导航状态")
                 self._enter_nav_horiz()
-                self.lost_t = None
+                # 同一次连续丢点只允许一次宽限。新实测到达前保持丢失状态。
+                self.last = self._blind_move_t = None
                 return r
             # 纵向对齐/爬绳有自己的按键编排，丢帧时不得注入左右键，
             # 否则会按住一个纵向对齐永不释放的横向键（导致横向漂移/Alt跳异常）
@@ -11319,7 +11492,7 @@ class AutoBot:
                 return r
             _bt = self._blind_move_t
             _grace = (_bt is not None) and (time.monotonic() - _bt < 0.8)
-            if _grace and self.last and self.tgt:
+            if _grace and self.last and self.tgt and not self.stand_mode:
                 dx = self.tgt[0] - self.last[0]
                 if abs(dx) > 5:
                     self._do_horiz_nav(dx, allow_dash=False)
@@ -12059,7 +12232,10 @@ class AutoBot:
             self.kc.hold(dir_key)
             if now - self._vert_phase_t >= self._vert_p1:
                 # 组合键拟人错开：方向键先按住，闪现/跳延后20~60ms再触发，不完美同帧
-                self.kc.delay_tap(action_key, Human.stagger())
+                send = self.kc.delay_tap if self._vert_use_jump else getattr(self.kc, "teleport_tap", self.kc.delay_tap)
+                if send(action_key, Human.stagger()) is False:
+                    self.kc.release(dir_key)
+                    return r
                 self._vert_attempts += 1
                 self._vert_phase = "verify"
                 # 方向键在verify阶段再松开，保证错开期间仍按住
@@ -12568,15 +12744,17 @@ class AutoBot:
 
         low, high = self.fast_move_cooldowns[mode]
         cooldown = low if low == high else random.uniform(low, high)
-        self._last_dash_t = now
         if mode == "闪现":
-            self.kc.tap(self.dash_key)
+            if getattr(self.kc, "teleport_tap", self.kc.tap)(self.dash_key) is False:
+                return
         else:
             second_delay = Human.jitter(0.3, 0.15)
-            self.kc.tap(self.jkey)
+            if self.kc.tap(self.jkey) is False:
+                return
             self.kc.delay_tap(self.jkey, second_delay)
             # 等第二跳发完并松键，再开始下一组。
             cooldown = max(cooldown, second_delay + .20)
+        self._last_dash_t = now
         self._next_dash_time = now + cooldown
 
     def _human_hold_dir(self, desired, now):
@@ -12685,8 +12863,11 @@ class AutoBot:
         _now_tap = time.monotonic()
         if _now_tap >= self._attack_first_tap_t and _now_tap >= self._next_atk_tap_t:
             delay = self._tap_attack(self._cur_attack_key)
-            self._attack_jump_until = _now_tap + delay + 0.20 if delay is not None else 0.0
-            self._next_atk_tap_t = _now_tap + (delay or 0.0) + Human.atk_gap()
+            if delay is False:
+                r["event"] = "attack_rejected"
+            else:
+                self._attack_jump_until = _now_tap + delay + 0.20 if delay is not None else 0.0
+                self._next_atk_tap_t = _now_tap + (delay or 0.0) + Human.atk_gap()
 
         phase_dur = self.max_dur
         if self.kill_samples:
@@ -19433,6 +19614,7 @@ class App:
                     return int("right" in held) - int("left" in held)
                 panel.role_direction = role_direction
                 panel.role_movement_active = self.bot.kc.movement_active
+                panel.role_teleport_at = self.bot.kc.last_teleport_at
                 self.vision_panel = panel
                 panel.set_group_attack(self.bot.attack_pattern == "group")
                 locked_map = self._map_title_catalog.get(self._workshop_locked_map(), {})
@@ -20782,8 +20964,15 @@ class App:
             if not getattr(self, "_capture_run_paused", False):
                 self._capture_run_paused = True
                 self.bot.set_vision(None)
+                # 先作废已入队但未派发的操作，再由退出战斗流程释放按键。
+                try:
+                    self.bot.kc.clear_delayed()
+                except Exception as exc:
+                    self.log(f"暂停时清理输入队列失败 {exc}")
                 self.bot._smart_exit(None)
-                self.bot.kc.clear_burst()
+                self.bot.last = self.bot._blind_move_t = None
+                self.bot._dot_confidence = 0.
+                self.bot._smart_verified_turn = None
                 self.bot._hp_attack_until = 0.0
                 self.bot._attack_jump_until = 0.0
                 self.bot._stand_attack_jump_until = 0.0
@@ -21297,8 +21486,8 @@ class App:
                         hp_thresh = int(self.hp_thresh_var.get())
                     except Exception:
                         hp_thresh = 30
-                    if hp < hp_thresh and (now - self._last_hp_potion) >= COOLDOWN:
-                        self.bot.kc.tap(self.hp_key_var.get())
+                    if (hp < hp_thresh and (now - self._last_hp_potion) >= COOLDOWN
+                            and self.bot.kc.tap(self.hp_key_var.get()) is not False):
                         self._last_hp_potion = now
                         self.log(f"💊 血量 {hp}% < {hp_thresh}%，使用血药")
                 # ---- 蓝药：低于阈值就吃 ----
@@ -21307,8 +21496,8 @@ class App:
                         mp_thresh = int(self.mp_thresh_var.get())
                     except Exception:
                         mp_thresh = 20
-                    if mp < mp_thresh and (now - self._last_mp_potion) >= COOLDOWN:
-                        self.bot.kc.tap(self.mp_key_var.get())
+                    if (mp < mp_thresh and (now - self._last_mp_potion) >= COOLDOWN
+                            and self.bot.kc.tap(self.mp_key_var.get()) is not False):
                         self._last_mp_potion = now
                         self.log(f"💧 蓝量 {mp}% < {mp_thresh}%，使用蓝药")
         except Exception as e:
@@ -21370,7 +21559,7 @@ class App:
                     res = self.bot._detection_thread.get_all_results()
                     ok, p, c, img = res[0], res[1], res[2], res[3]
                 except Exception:
-                    ok, p, c, img = True, self.bot.last, 0.0, None
+                    ok, p, c, img = False, None, 0.0, None
             else:
                 ok, p, c, img = self.dot.detect()
             if self.vision_panel is not None:
